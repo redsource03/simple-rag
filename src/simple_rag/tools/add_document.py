@@ -127,16 +127,8 @@ async def add_document(
             ),
         }
 
-    except ValueError as exc:
-        # Invalid datasource_id — schema not found
-        return {
-            "status": "error",
-            "title": title,
-            "error": str(exc),
-        }
-
     except Exception as exc:
-        # Any pipeline error (Neo4j connection, LLM failure, etc.)
+        # Any error (invalid datasource_id, Neo4j connection, LLM failure, etc.)
         return {
             "status": "error",
             "title": title,

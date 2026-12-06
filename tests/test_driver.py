@@ -96,12 +96,13 @@ class TestGetDriver:
 # ---------------------------------------------------------------------------
 
 
-def _make_mock_driver(existing_index_names: list[str] = []) -> tuple[MagicMock, MagicMock]:
+def _make_mock_driver(existing_index_names: list[str] | None = None) -> tuple[MagicMock, MagicMock]:
     """Create a mock driver whose SHOW INDEXES returns *existing_index_names*.
 
     Returns:
         (mock_driver, mock_session) — the session mock records all run() calls.
     """
+    existing_index_names = existing_index_names or []
     mock_driver = MagicMock()
     mock_session = MagicMock()
     # SHOW INDEXES results are only inspected for truthiness

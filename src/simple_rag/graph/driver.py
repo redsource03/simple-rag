@@ -93,17 +93,14 @@ def _ensure_vector_index(driver: Driver) -> None:
     provider_config = ProviderConfig.from_env()
 
     indexes_to_create = [
-        {"name": _CHUNK_INDEX, "label": "Chunk", "embedding_property": "embedding"},
-        {"name": _ENTITY_INDEX, "label": "Entity", "embedding_property": "embedding"},
+        (_CHUNK_INDEX, "Chunk"),
+        (_ENTITY_INDEX, "Entity"),
     ]
+    embedding_property = "embedding"
 
     try:
         with driver.session(database=neo4j_config.database) as session:
-            for index_config in indexes_to_create:
-                index_name = index_config["name"]
-                label = index_config["label"]
-                embedding_property = index_config["embedding_property"]
-
+            for index_name, label in indexes_to_create:
                 # Check if index already exists
                 result = session.run(
                     "SHOW INDEXES WHERE name = $index_name",
