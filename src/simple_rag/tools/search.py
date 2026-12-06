@@ -1,52 +1,84 @@
 """search MCP tool — semantic vector search with graph traversal.
 
-Uses VectorCypherRetriever to find relevant chunks, then traverses
-Chunk → Entity → Community → Entity relationships with configurable hops.
+Uses VectorCypherRetriever to find relevant chunks, then augments each
+result with the knowledge-graph context the ingestion pipeline actually
+writes (ADR-0002):
 
-The Cypher query is defined as a module-level constant for testability.
+    (chunk)-[:FROM_DOCUMENT]->(document)          parent document
+    (entity)-[:FROM_CHUNK]->(chunk)               entities extracted from the chunk
+    (entity)-[schema relationship type]->(entity) entity-to-entity connections
+
+One canonical retrieval query template lives here and is parameterized per
+data source by the selected schema's vocabulary (node labels for
+entity-type filtering, relationship-type alternation for traversal). The
+query text never varies between schemas — only the vocabulary interpolated
+into it does.
+
+The Cypher query is a module-level template for testability; entity types
+are bound as a Cypher ``$entity_types`` parameter (never string-interpolated),
+and the alternation is built from the schema's validated relationship types.
 """
 
 from typing import Any, Optional
 
 from fastmcp import FastMCP
+from neo4j import Record
 from neo4j_graphrag.retrievers import VectorCypherRetriever
+from neo4j_graphrag.types import RetrieverResultItem
 
 from simple_rag.graph.driver import _get_driver
-from simple_rag.graph.pipeline import _get_kg_pipeline
 from simple_rag.llm.factory import _get_embedder
+from simple_rag.schema_loader import resolve_schema, validate_entity_types
 
-# Module-level Cypher query constant (not inline in function)
-CYPHER_QUERY = """
-// 1. Get parent Document metadata
-OPTIONAL MATCH (node)-[:PART_OF]->(doc:Document)
+# Canonical retrieval query template (ADR-0002). Placeholders:
+#   {relationship_alternation} — schema relationship types joined as a Cypher
+#       alternation, e.g. ``RELATES_TO|PART_OF|USED_BY``. Built from the
+#       selected schema's validated vocabulary, never from user input.
+# Placeholders use double braces so .format() leaves the Cypher $-params
+# ($entity_types, $limit) untouched.
+RETRIEVAL_QUERY_TEMPLATE = """
+// 1. Parent Document metadata for the matched Chunk
+OPTIONAL MATCH (node)-[:FROM_DOCUMENT]->(doc:Document)
 
-// 2. Traverse from matched Chunk (`node`) -> Entity
-OPTIONAL MATCH (node)-[:HAS_ENTITY]->(e:Entity)
-WHERE ($entity_types IS NULL OR e.entity_type IN $entity_types)
+// 2. Entities extracted from the matched Chunk, filtered by schema vocabulary.
+// Entity types are node labels (e.g. :Concept), so the filter matches against
+// labels(e) using the $entity_types parameter.
+OPTIONAL MATCH (e)-[:FROM_CHUNK]->(node)
+WHERE $entity_types IS NULL OR size($entity_types) = 0
+   OR any(t IN $entity_types WHERE t IN labels(e))
 
-// 3. Get Entity's Community summary (if present)
-OPTIONAL MATCH (e)-[:IN_COMMUNITY]->(comm:Community)
+// 3. Entity-to-entity connections through schema relationship types.
+// Schema relationships only connect entity nodes; exclude lexical labels so
+// neighbors are real graph entities.
+OPTIONAL MATCH (e)-[:{relationship_alternation}1..{safe_hops}]-(neighbor)
+WHERE neighbor <> e
+  AND NOT neighbor:Document
+  AND NOT neighbor:Chunk
+  AND NOT neighbor:__KGBuilder__
 
-// 4. Traverse Entity -> Entity relationships up to safe_hops
-OPTIONAL MATCH path = (e)-[:RELATES_TO*1..{safe_hops}]-(neighbor:Entity)
-
-WITH node, score, doc, e, comm,
+// 4. Aggregate per row so each (chunk, entity, neighbor) triple becomes one
+// connection entry; entity and connection lists are then rolled up per chunk.
+WITH node, score, doc,
      collect(DISTINCT {{
-         name: neighbor.name,
-         type: neighbor.entity_type,
-         hops: length(path)
-     }}) AS raw_connections
+         name: e.name,
+         type: head([l IN labels(e) WHERE l <> '__Entity__' AND l <> '__KGBuilder__'])
+     }}) AS raw_entities,
+     collect(DISTINCT CASE
+         WHEN neighbor IS NOT NULL THEN {{
+             name: neighbor.name,
+             type: head([l IN labels(neighbor) WHERE l <> '__Entity__' AND l <> '__KGBuilder__'])
+         }}
+         ELSE null
+     END) AS raw_connections
 
-// Filter out null placeholder entries when no neighbors exist
-WITH node, score, doc, e, comm,
-     [c IN raw_connections WHERE c.name IS NOT NULL] AS connections
+// 5. Drop null placeholders so enrichment fields are populated or empty
+WITH node, score, doc,
+     [x IN raw_entities WHERE x.name IS NOT NULL] AS entities,
+     [c IN raw_connections WHERE c IS NOT NULL AND c.name IS NOT NULL] AS connections
 
 RETURN node.text AS chunk_text,
        doc.title AS document_title,
-       e.name AS entity_name,
-       e.entity_type AS entity_type,
-       e.description AS entity_description,
-       comm.summary AS community_summary,
+       entities,
        connections,
        score
 ORDER BY score DESC
@@ -61,6 +93,65 @@ _MIN_HOPS = 1
 def _clamp_hops(max_hops: int) -> int:
     """Clamp max_hops to [1, 4] to prevent runaway traversals."""
     return max(_MIN_HOPS, min(int(max_hops), _MAX_HOPS))
+
+
+def _escape_cypher_label(label: str) -> str:
+    """Escape a relationship type for safe interpolation into Cypher.
+
+    Schema relationship types come from predefined YAML (trusted vocabulary,
+    never user input); this guard rejects anything that is not a plain
+    identifier so the interpolation can never break out of the label slot.
+    """
+    if not label.replace("_", "").isalnum() or not label.isupper():
+        raise ValueError(
+            f"Invalid relationship type in schema vocabulary: '{label}'. "
+            "Relationship types must be uppercase identifiers (e.g. 'RELATES_TO')."
+        )
+    return label
+
+
+def build_retrieval_query(schema: dict[str, Any], max_hops: int) -> str:
+    """Build the retrieval query for a schema's vocabulary (ADR-0002).
+
+    Args:
+        schema: A resolved schema dict with ``relationship_types``.
+        max_hops: Number of relationship hops (already clamped).
+
+    Returns:
+        The Cypher retrieval query with the schema's relationship-type
+        alternation and hop range interpolated.
+    """
+    alternation = "|".join(
+        _escape_cypher_label(rel_type) for rel_type in schema["relationship_types"]
+    )
+    return RETRIEVAL_QUERY_TEMPLATE.format(
+        relationship_alternation=alternation,
+        safe_hops=max_hops,
+    )
+
+
+def format_search_result(record: Record) -> RetrieverResultItem:
+    """Custom record formatter: content + score + structured metadata.
+
+    Replaces the library default formatter, which stringifies the whole
+    record and discards the graph-augmentation structure.
+
+    Args:
+        record: A Neo4j record returned by the retrieval query.
+
+    Returns:
+        A ``RetrieverResultItem`` whose ``content`` is the chunk text and
+        whose ``metadata`` carries ``score``, ``document_title``,
+        ``entities`` (list of {name, type}), and ``connections`` (list of
+        {name, type}).
+    """
+    metadata = {
+        "score": record.get("score"),
+        "document_title": record.get("document_title"),
+        "entities": record.get("entities") or [],
+        "connections": record.get("connections") or [],
+    }
+    return RetrieverResultItem(content=record.get("chunk_text"), metadata=metadata)
 
 
 _mcp_server: Optional[FastMCP] = None
@@ -82,22 +173,29 @@ async def search(
 ) -> dict[str, Any]:
     """Search the knowledge graph using semantic vector search and graph traversal.
 
-    Finds the most relevant text chunks for a natural language query, then traverses
-    connected Documents, Entities, Communities, and related Entities up to `max_hops`.
+    Finds the most relevant text chunks for a natural language query, then
+    augments each result with graph context: the parent document title, the
+    entities extracted from the chunk (with their types), and entity-to-
+    entity connections up to `max_hops`. The traversal shape follows the
+    selected data source's schema vocabulary; an absent datasource_id uses
+    the default schema.
 
     Args:
         query: Natural language question or search query.
-        datasource_id: Optional datasource schema identifier (passed to pipeline).
+        datasource_id: Optional datasource schema identifier (default schema
+            when absent).
         max_hops: Number of relationship hops to traverse (default: 2, clamped to [1, 4]).
         top_k: Number of initial text chunks to retrieve via vector similarity (default: 5).
-        limit: Maximum number of graph result records to return (default: 20).
-        entity_types: Optional list of entity types to filter by (e.g., ["Person", "Organization"]).
+        limit: Maximum number of result records to return (default: 20).
+        entity_types: Optional list of entity types to filter by. Must be
+            node types of the selected schema; an unknown type raises an
+            error naming the valid types.
 
     Returns:
         On success:
             {
                 "status": "success",
-                "results": [...],
+                "results": [{"content": str, "score": float, "metadata": {...}}],
                 "total_count": int,
                 "filters": {...},
             }
@@ -110,6 +208,12 @@ async def search(
             }
     """
     try:
+        # Resolve the schema for this data source (default when absent)
+        schema = resolve_schema(datasource_id)
+
+        # Validate entity-type filters against the schema vocabulary
+        validated_entity_types = validate_entity_types(entity_types, schema) or None
+
         # Get driver and embedder
         driver = _get_driver()
         embedder = _get_embedder()
@@ -117,21 +221,16 @@ async def search(
         # Clamp max_hops to prevent runaway traversals
         safe_hops = _clamp_hops(max_hops)
 
-        # Build the Cypher query with the clamped hop count
-        retrieval_query = CYPHER_QUERY.format(safe_hops=safe_hops)
+        # Build the canonical retrieval query for this schema's vocabulary
+        retrieval_query = build_retrieval_query(schema, safe_hops)
 
-        # Use datasource_id for schema-aware indexing if provided
-        index_name = "chunk_index"
-        if datasource_id is not None:
-            # Validate datasource exists via schema_loader (no-op for now)
-            _get_kg_pipeline(datasource_id)  # noqa: F841
-
-        # Create the retriever
+        # Create the retriever with the custom record formatter
         retriever = VectorCypherRetriever(
             driver,
-            index_name,
+            "chunk_index",
             retrieval_query,
             embedder,
+            result_formatter=format_search_result,
         )
 
         # Execute the search
@@ -139,18 +238,20 @@ async def search(
             query_text=query,
             top_k=top_k,
             query_params={
-                "entity_types": entity_types if entity_types else None,
+                "entity_types": validated_entity_types,
                 "limit": limit,
             },
         )
 
-        # Format RetrieverResult items into clean JSON-serializable dicts
-        formatted_results = []
-        for item in search_response.items:
-            formatted_results.append({
+        # The custom formatter already produced content + score + metadata
+        formatted_results = [
+            {
                 "content": item.content,
+                "score": (item.metadata or {}).get("score"),
                 "metadata": item.metadata or {},
-            })
+            }
+            for item in search_response.items
+        ]
 
         return {
             "status": "success",
@@ -158,7 +259,8 @@ async def search(
             "total_count": len(formatted_results),
             "filters": {
                 "query_text": query,
-                "entity_types": entity_types,
+                "datasource_id": schema["id"],
+                "entity_types": validated_entity_types,
                 "max_hops": safe_hops,
                 "top_k": top_k,
                 "limit": limit,

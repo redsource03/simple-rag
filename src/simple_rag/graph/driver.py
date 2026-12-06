@@ -3,24 +3,39 @@
 Provides:
 - ``_get_driver()`` — singleton driver instance
 - ``_ensure_vector_index()`` — creates chunk_index and entity_index if missing
+
+The vector indexes use cosine similarity. On upgrade, an existing index is
+dropped and recreated so existing stored vectors are re-indexed as-is —
+no re-embedding, no re-ingest (the vectors themselves are untouched; only
+the index structure is rebuilt).
 """
 
-from typing import Optional
+import logging
+from typing import Literal, Optional
 
-from neo4j import GraphDatabase
+import neo4j
+from neo4j import Driver
 from neo4j_graphrag.indexes import create_vector_index
 
 from simple_rag.config import Neo4jConfig, ProviderConfig
 
+# Module-level alias so tests can patch it (``patch.object(driver, "GraphDatabase")``)
+GraphDatabase = neo4j.GraphDatabase
+
+logger = logging.getLogger(__name__)
+
 # Global singleton
-_driver: Optional[GraphDatabase.Driver] = None
+_driver: Optional[Driver] = None
 
 # Default vector index names
 _CHUNK_INDEX = "chunk_index"
 _ENTITY_INDEX = "entity_index"
 
+# Similarity function for all vector indexes (library expects this literal)
+_SIMILARITY_FN: Literal["euclidean", "cosine"] = "cosine"
 
-def _get_driver() -> GraphDatabase.Driver:
+
+def _get_driver() -> Driver:
     """Get or create the Neo4j driver instance (singleton lifecycle).
 
     Returns:
@@ -39,12 +54,16 @@ def _get_driver() -> GraphDatabase.Driver:
     return _driver
 
 
-def _ensure_vector_index(driver: GraphDatabase.Driver) -> None:
+def _ensure_vector_index(driver: Driver) -> None:
     """Create vector indexes for chunks and entities if they don't exist.
 
     Creates:
         - ``chunk_index``: for Chunk nodes with embedding property
         - ``entity_index``: for Entity nodes with embedding property
+
+    Both indexes use cosine similarity. If an index already exists it is
+    dropped and recreated, so stored vectors are re-indexed as-is (no
+    re-embedding, no re-ingest).
 
     Args:
         driver: The Neo4j driver instance.
@@ -75,15 +94,22 @@ def _ensure_vector_index(driver: GraphDatabase.Driver) -> None:
                 )
                 existing_indexes = list(result)
 
-                if not existing_indexes:
-                    create_vector_index(
-                        driver,
-                        index_name,
-                        label=label,
-                        embedding_property=embedding_property,
-                        dimensions=provider_config.embedding_dimension,
-                        similarity_fn="euclidean",
-                    )
+                if existing_indexes:
+                    # Drop and recreate so existing stored vectors are
+                    # re-indexed with the current index definition (cosine).
+                    # Index names are internal constants (never user input),
+                    # so direct interpolation here is safe.
+                    session.run(f"DROP INDEX `{index_name}` IF EXISTS")
+                    logger.info("Dropped existing vector index '%s' for re-creation", index_name)
+
+                create_vector_index(
+                    driver,
+                    index_name,
+                    label=label,
+                    embedding_property=embedding_property,
+                    dimensions=provider_config.embedding_dimension,
+                    similarity_fn=_SIMILARITY_FN,
+                )
     except Exception:
         # Index creation is best-effort; don't block pipeline creation
-        pass
+        logger.exception("Vector index creation failed (best-effort)")

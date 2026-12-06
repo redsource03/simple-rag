@@ -64,8 +64,19 @@ async def add_document(
         # _get_kg_pipeline validates datasource_id via schema_loader internally
         kg_pipeline = _get_kg_pipeline(datasource_id)
 
-        # Run the knowledge graph pipeline on the text
-        result = await kg_pipeline.run_async(text=content)
+        # Run the knowledge graph pipeline on the text. The title/source/tags
+        # travel as document metadata so the Document node carries them and
+        # search can surface the document title as graph augmentation.
+        document_metadata: dict[str, Any] = {"title": title}
+        if source is not None:
+            document_metadata["source"] = source
+        if tags:
+            document_metadata["tags"] = tags
+
+        result = await kg_pipeline.run_async(
+            text=content,
+            document_metadata=document_metadata,
+        )
 
         return {
             "status": "success",

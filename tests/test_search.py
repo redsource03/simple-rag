@@ -3,13 +3,17 @@
 Covers:
 - Success path with mocked VectorCypherRetriever
 - max_hops clamping (1, 2, 4, 5→4)
-- datasource_id passed to pipeline
+- Schema resolution: default schema when datasource_id is absent
+- Entity-type validation against the schema vocabulary
+- Retrieval query is built from the schema's relationship-type vocabulary
+- Custom result formatter: content + score + structured metadata
 - Error handling
-- Cypher query is a module-level constant
 """
 
 import asyncio
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 
 def _make_mock_search_response(items: list[dict]) -> MagicMock:
@@ -25,6 +29,18 @@ def _make_mock_search_response(items: list[dict]) -> MagicMock:
     return mock_resp
 
 
+def _mock_search_deps(mock_retriever: MagicMock) -> list:
+    """Common patch context for search dependencies."""
+    return [
+        patch("simple_rag.tools.search._get_driver", return_value=MagicMock()),
+        patch("simple_rag.tools.search._get_embedder", return_value=MagicMock()),
+        patch(
+            "simple_rag.tools.search.VectorCypherRetriever",
+            return_value=mock_retriever,
+        ),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Success path
 # ---------------------------------------------------------------------------
@@ -36,23 +52,22 @@ class TestSearchSuccess:
         from simple_rag.tools.search import search
 
         mock_response = _make_mock_search_response([
-            {"content": "chunk1", "metadata": {"score": 0.9}},
-            {"content": "chunk2", "metadata": {"score": 0.8}},
+            {
+                "content": "chunk1",
+                "metadata": {"score": 0.9, "document_title": "Doc 1"},
+            },
+            {
+                "content": "chunk2",
+                "metadata": {"score": 0.8, "document_title": "Doc 2"},
+            },
         ])
 
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2]:
             result = asyncio.run(search(query="test query"))
 
         assert result["status"] == "success"
@@ -60,6 +75,35 @@ class TestSearchSuccess:
         assert len(result["results"]) == 2
         assert result["results"][0]["content"] == "chunk1"
         assert result["results"][1]["content"] == "chunk2"
+
+    def test_search_results_carry_score_and_structured_metadata(self) -> None:
+        """Each result carries content, score, and structured metadata."""
+        from simple_rag.tools.search import search
+
+        metadata = {
+            "score": 0.87,
+            "document_title": "Graph Databases",
+            "entities": [{"name": "Neo4j", "type": "Concept"}],
+            "connections": [{"name": "Cypher", "type": "Concept"}],
+        }
+        mock_response = _make_mock_search_response([
+            {"content": "chunk about Neo4j", "metadata": metadata},
+        ])
+
+        mock_retriever = MagicMock()
+        mock_retriever.search = MagicMock(return_value=mock_response)
+
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2]:
+            result = asyncio.run(search(query="test"))
+
+        item = result["results"][0]
+        assert item["content"] == "chunk about Neo4j"
+        assert item["score"] == 0.87
+        assert item["metadata"]["document_title"] == "Graph Databases"
+        assert item["metadata"]["entities"] == [{"name": "Neo4j", "type": "Concept"}]
+        assert item["metadata"]["connections"] == [{"name": "Cypher", "type": "Concept"}]
 
     def test_search_passes_query_to_retriever(self) -> None:
         """The query string is passed to VectorCypherRetriever.search."""
@@ -69,16 +113,9 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2]:
             asyncio.run(search(query="my search query"))
 
         mock_retriever.search.assert_called_once()
@@ -93,20 +130,12 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ) as mock_class:
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2] as mock_class:
             asyncio.run(search(query="test"))
 
-        # Check the Cypher query contains the expected hop count
-        # retrieval_query is the 3rd positional arg to VectorCypherRetriever constructor
+        # retrieval_query is the 3rd positional arg to VectorCypherRetriever
         call_args = mock_class.call_args.args
         query = call_args[2]
         assert "1..2" in query
@@ -119,16 +148,9 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ) as mock_class:
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2] as mock_class:
             asyncio.run(search(query="test", max_hops=4))
 
         call_args = mock_class.call_args.args
@@ -143,16 +165,9 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ) as mock_class:
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2] as mock_class:
             asyncio.run(search(query="test", max_hops=5))
 
         call_args = mock_class.call_args.args
@@ -168,16 +183,9 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ) as mock_class:
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2] as mock_class:
             asyncio.run(search(query="test", max_hops=1))
 
         call_args = mock_class.call_args.args
@@ -192,69 +200,105 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ) as mock_class:
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2] as mock_class:
             asyncio.run(search(query="test", max_hops=0))
 
         call_args = mock_class.call_args.args
         query = call_args[2]
         assert "1..1" in query
 
-    def test_search_with_datasource_id(self) -> None:
-        """datasource_id is passed to _get_kg_pipeline."""
+    def test_search_absent_datasource_uses_default_schema(self) -> None:
+        """An absent datasource_id resolves and uses the default schema."""
         from simple_rag.tools.search import search
 
         mock_response = _make_mock_search_response([])
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ), patch(
-            "simple_rag.tools.search._get_kg_pipeline",
-            return_value=MagicMock(),
-        ) as mock_pipeline:
-            asyncio.run(search(query="test", datasource_id="tech-architecture"))
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2]:
+            result = asyncio.run(search(query="test"))
 
-        mock_pipeline.assert_called_once_with("tech-architecture")
+        assert result["status"] == "success"
+        assert result["filters"]["datasource_id"] == "default"
+
+    def test_search_with_datasource_id_scopes_query_to_schema(self) -> None:
+        """A datasource_id scopes the retrieval query to that schema's vocabulary."""
+        from simple_rag.tools.search import search
+
+        mock_response = _make_mock_search_response([])
+        mock_retriever = MagicMock()
+        mock_retriever.search = MagicMock(return_value=mock_response)
+
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2] as mock_class:
+            result = asyncio.run(
+                search(query="test", datasource_id="tech-architecture")
+            )
+
+        assert result["filters"]["datasource_id"] == "tech-architecture"
+        query = mock_class.call_args.args[2]
+        # The tech-architecture vocabulary is interpolated into the alternation
+        assert "DEPENDS_ON|PROXIES_TO|EXPOSES|CONSUMES|CONTAINS|IMPLEMENTS" in query
+
+    def test_search_query_traverses_written_graph_shape(self) -> None:
+        """The retrieval query traverses the shape the pipeline writes."""
+        from simple_rag import schema_loader
+        from simple_rag.tools.search import build_retrieval_query
+
+        schema = schema_loader.resolve_schema("default")
+        query = build_retrieval_query(schema, 2)
+
+        # Chunk → Document (parent), Entity → Chunk (extraction), Entity ↔ Entity
+        assert "FROM_DOCUMENT" in query
+        assert "FROM_CHUNK" in query
+        assert "Document" in query
 
     def test_search_with_entity_types(self) -> None:
-        """entity_types filter is passed to the retriever."""
+        """Valid entity_types filter is passed to the retriever."""
         from simple_rag.tools.search import search
 
         mock_response = _make_mock_search_response([])
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
-            asyncio.run(search(query="test", entity_types=["Person", "Organization"]))
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2]:
+            result = asyncio.run(
+                search(
+                    query="test",
+                    datasource_id="tech-architecture",
+                    entity_types=["System", "Component"],
+                )
+            )
 
+        assert result["status"] == "success"
         call_kwargs = mock_retriever.search.call_args.kwargs
-        assert call_kwargs["query_params"]["entity_types"] == ["Person", "Organization"]
+        assert call_kwargs["query_params"]["entity_types"] == ["System", "Component"]
+
+    def test_search_unknown_entity_type_returns_error_naming_valid_types(self) -> None:
+        """An unknown entity type fails with an error naming the valid types."""
+        from simple_rag.tools.search import search
+
+        mock_retriever = MagicMock()
+
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2]:
+            result = asyncio.run(
+                search(query="test", entity_types=["Person"])
+            )
+
+        assert result["status"] == "error"
+        assert "Person" in result["error"]
+        # The error names every valid entity type of the default schema
+        for valid_type in ["Concept", "Term", "Topic"]:
+            assert valid_type in result["error"]
 
     def test_search_with_top_k(self) -> None:
         """top_k is passed to the retriever."""
@@ -264,16 +308,9 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2]:
             asyncio.run(search(query="test", top_k=10))
 
         call_kwargs = mock_retriever.search.call_args.kwargs
@@ -287,16 +324,9 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2]:
             asyncio.run(search(query="test", limit=50))
 
         call_kwargs = mock_retriever.search.call_args.kwargs
@@ -310,16 +340,9 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2]:
             result = asyncio.run(search(query="test q", max_hops=3, top_k=7, limit=30))
 
         assert result["filters"]["query_text"] == "test q"
@@ -341,16 +364,9 @@ class TestSearchError:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(side_effect=RuntimeError("Neo4j timeout"))
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2]:
             result = asyncio.run(search(query="test"))
 
         assert result["status"] == "error"
@@ -358,39 +374,127 @@ class TestSearchError:
         assert result["results"] == []
         assert result["total_count"] == 0
 
+    def test_search_unknown_datasource_returns_error(self) -> None:
+        """An unknown datasource_id returns an error naming available schemas."""
+        from simple_rag.tools.search import search
+
+        result = asyncio.run(search(query="test", datasource_id="nonexistent"))
+
+        assert result["status"] == "error"
+        assert "nonexistent" in result["error"]
+
 
 # ---------------------------------------------------------------------------
-# Module-level Cypher query
+# Retrieval query template
 # ---------------------------------------------------------------------------
 
 
-class TestCypherQueryConstant:
-    def test_cypher_query_is_module_constant(self) -> None:
-        """CYPHER_QUERY is defined at module level."""
+class TestRetrievalQueryTemplate:
+    def test_query_template_is_module_constant(self) -> None:
+        """RETRIEVAL_QUERY_TEMPLATE is defined at module level."""
         from simple_rag.tools import search as search_module
 
-        assert hasattr(search_module, "CYPHER_QUERY")
+        assert hasattr(search_module, "RETRIEVAL_QUERY_TEMPLATE")
 
-    def test_cypher_query_contains_entity_traversal(self) -> None:
-        """Cypher query contains Entity traversal pattern."""
+    def test_template_traverses_written_graph_shape(self) -> None:
+        """Template traverses the shape the ingestion pipeline writes."""
         from simple_rag.tools import search as search_module
 
-        assert "Entity" in search_module.CYPHER_QUERY
+        assert "FROM_DOCUMENT" in search_module.RETRIEVAL_QUERY_TEMPLATE
+        assert "FROM_CHUNK" in search_module.RETRIEVAL_QUERY_TEMPLATE
+        assert "Document" in search_module.RETRIEVAL_QUERY_TEMPLATE
 
-    def test_cypher_query_contains_community(self) -> None:
-        """Cypher query contains Community traversal."""
+    def test_template_uses_entity_types_parameter(self) -> None:
+        """Template binds entity types as a $entity_types parameter."""
         from simple_rag.tools import search as search_module
 
-        assert "Community" in search_module.CYPHER_QUERY
+        assert "$entity_types" in search_module.RETRIEVAL_QUERY_TEMPLATE
 
-    def test_cypher_query_contains_chunk(self) -> None:
-        """Cypher query contains Chunk traversal."""
-        from simple_rag.tools import search as search_module
+    def test_build_query_interpolates_schema_vocabulary(self) -> None:
+        """Built query carries the schema's relationship-type alternation."""
+        from simple_rag.tools.search import build_retrieval_query
 
-        assert "Chunk" in search_module.CYPHER_QUERY
+        schema = {
+            "id": "test",
+            "node_types": ["System", "Component"],
+            "relationship_types": ["DEPENDS_ON", "CONTAINS"],
+            "patterns": [],
+            "description": "test",
+        }
+        query = build_retrieval_query(schema, 2)
+        assert "DEPENDS_ON|CONTAINS" in query
+        assert "1..2" in query
 
-    def test_cypher_query_contains_entity_types_filter(self) -> None:
-        """Cypher query contains entity_types parameter filter."""
-        from simple_rag.tools import search as search_module
+    def test_build_query_rejects_invalid_relationship_type(self) -> None:
+        """A non-identifier relationship type is rejected (injection guard)."""
+        from simple_rag.tools.search import build_retrieval_query
 
-        assert "entity_types" in search_module.CYPHER_QUERY
+        schema = {
+            "id": "test",
+            "node_types": ["A"],
+            "relationship_types": ["BAD); DROP NODES; ("],
+            "patterns": [],
+            "description": "test",
+        }
+        with pytest.raises(ValueError):
+            build_retrieval_query(schema, 2)
+
+
+# ---------------------------------------------------------------------------
+# Result formatter
+# ---------------------------------------------------------------------------
+
+
+class TestFormatSearchResult:
+    def test_formatter_returns_content_and_structured_metadata(self) -> None:
+        """Formatter maps record fields to content + score + metadata."""
+        from simple_rag.tools.search import format_search_result
+
+        record = {
+            "chunk_text": "the chunk text",
+            "document_title": "Doc Title",
+            "entities": [{"name": "E1", "type": "Concept"}],
+            "connections": [{"name": "E2", "type": "Term"}],
+            "score": 0.42,
+        }
+        item = format_search_result(record)  # type: ignore[arg-type]
+
+        assert item.content == "the chunk text"
+        assert item.metadata is not None
+        assert item.metadata["score"] == 0.42
+        assert item.metadata["document_title"] == "Doc Title"
+        assert item.metadata["entities"] == [{"name": "E1", "type": "Concept"}]
+        assert item.metadata["connections"] == [{"name": "E2", "type": "Term"}]
+
+    def test_formatter_defaults_empty_lists(self) -> None:
+        """Missing entities/connections default to empty lists (no nulls)."""
+        from simple_rag.tools.search import format_search_result
+
+        record = {
+            "chunk_text": "text",
+            "document_title": None,
+            "entities": None,
+            "connections": None,
+            "score": 0.1,
+        }
+        item = format_search_result(record)  # type: ignore[arg-type]
+
+        assert item.metadata is not None
+        assert item.metadata["entities"] == []
+        assert item.metadata["connections"] == []
+
+    def test_retriever_receives_custom_formatter(self) -> None:
+        """VectorCypherRetriever is constructed with the custom formatter."""
+        from simple_rag.tools.search import format_search_result, search
+
+        mock_retriever = MagicMock()
+        mock_retriever.search = MagicMock(
+            return_value=_make_mock_search_response([])
+        )
+
+        with _mock_search_deps(mock_retriever)[0], \
+             _mock_search_deps(mock_retriever)[1], \
+             _mock_search_deps(mock_retriever)[2] as mock_class:
+            asyncio.run(search(query="test"))
+
+        assert mock_class.call_args.kwargs["result_formatter"] is format_search_result

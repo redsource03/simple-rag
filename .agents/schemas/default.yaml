@@ -1,75 +1,22 @@
-schema:
-  version: "1.0"
-  name: simple-rag-graph
-
-nodes:
-  - label: Document
-    color: pink
-    description: Top-level document node
-    properties:
-      id: string
-      title: string
-      created_at: datetime
-
-  - label: Chunk
-    color: orange
-    description: A chunk of text extracted from a document
-    properties:
-      id: string
-      content: string
-      chunk_index: int
-      document_id: string
-
-  - label: Entity
-    color: blue
-    description: A named entity extracted from text
-    properties:
-      id: string
-      name: string
-      type: string
-      description: string
-
-  - label: Community
-    color: green
-    description: A community/group of related entities
-    properties:
-      id: string
-      name: string
-      parent_id: string
-      level: int
-
-relationships:
-  - type: PART_OF
-    from: Chunk
-    to: Document
-    description: A chunk belongs to a document
-    cardinality: "n:1"
-
-  - type: HAS_ENTITY
-    from: Chunk
-    to: Entity
-    description: A chunk contains a named entity
-    cardinality: "n:n"
-
-  - type: RELATES_TO
-    from: Entity
-    to: Entity
-    description: One entity relates to another
-    cardinality: "n:n"
-
-  - type: IN_COMMUNITY
-    from: Entity
-    to: Community
-    description: An entity belongs to a community
-    cardinality: "n:1"
-
-  - type: PARENT_COMMUNITY
-    from: Community
-    to: Community
-    description: A community has a parent community (hierarchy)
-    cardinality: "n:1"
-
-constraints:
-  - Chunk must have exactly one parent Document
-  - Community hierarchy must be acyclic
-  - Entity must belong to at least one Community
+# Schema: Default
+# Use for: general-purpose personal knowledge management — any document that
+# does not fit a more specific domain schema. This is the fallback schema
+# used when no datasource_id is given.
+node_types:
+  - Concept
+  - Term
+  - Topic
+relationship_types:
+  - RELATES_TO
+  - PART_OF
+  - USED_BY
+patterns:
+  - [Concept, RELATES_TO, Concept]
+  - [Concept, PART_OF, Topic]
+  - [Term, RELATES_TO, Concept]
+  - [Term, USED_BY, Concept]
+  - [Topic, RELATES_TO, Topic]
+description: >
+  Default schema for general-purpose documents. Models concepts, terms, and
+  topics, related by association, part-whole structure, and usage. Used as
+  the fallback whenever no datasource_id is provided.

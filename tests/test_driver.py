@@ -3,6 +3,8 @@
 Covers:
 - _get_driver() singleton lifecycle
 - _ensure_vector_index() creates chunk_index and entity_index
+- Vector index creation uses cosine similarity
+- Existing indexes are dropped and recreated (no re-embedding)
 - Vector index creation uses mocked Neo4j driver (no real DB needed)
 """
 
@@ -94,18 +96,25 @@ class TestGetDriver:
 # ---------------------------------------------------------------------------
 
 
+def _make_mock_driver(existing_index_names: list[str] = ()) -> tuple[MagicMock, MagicMock]:
+    """Create a mock driver whose SHOW INDEXES returns *existing_index_names*.
+
+    Returns:
+        (mock_driver, mock_session) — the session mock records all run() calls.
+    """
+    mock_driver = MagicMock()
+    mock_session = MagicMock()
+    # SHOW INDEXES results are only inspected for truthiness
+    mock_session.run.return_value = [MagicMock(name=n) for n in existing_index_names]
+    mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
+    mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
+    return mock_driver, mock_session
+
+
 class TestEnsureVectorIndex:
     def test_ensure_vector_index_creates_both_indexes(self) -> None:
-        """Both chunk_index and entity_index are created."""
-        mock_driver = MagicMock()
-        mock_session = MagicMock()
-        mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
-        mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
-
-        # No existing indexes
-        mock_session.run.return_value = []
-        mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
-        mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
+        """Both chunk_index and entity_index are created when missing."""
+        mock_driver, _mock_session = _make_mock_driver()
 
         with patch.object(driver, "create_vector_index") as MockCreateIndex:
             driver._ensure_vector_index(mock_driver)
@@ -116,25 +125,52 @@ class TestEnsureVectorIndex:
             assert calls[0].args[1] == "chunk_index"
             assert calls[0].kwargs["label"] == "Chunk"
             assert calls[0].kwargs["embedding_property"] == "embedding"
-            assert calls[0].kwargs["similarity_fn"] == "euclidean"
+            assert calls[0].kwargs["similarity_fn"] == "cosine"
 
             assert calls[1].args[1] == "entity_index"
             assert calls[1].kwargs["label"] == "Entity"
+            assert calls[1].kwargs["similarity_fn"] == "cosine"
 
-    def test_ensure_vector_index_skips_existing_indexes(self) -> None:
-        """If indexes already exist, create_vector_index is not called."""
-        mock_driver = MagicMock()
-        mock_session = MagicMock()
-
-        # Simulate SHOW INDEXES returning existing indexes
-        mock_session.run.return_value = [MagicMock(), MagicMock()]
-        mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
-        mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
+    def test_ensure_vector_index_uses_cosine_similarity(self) -> None:
+        """All vector indexes are created with cosine similarity."""
+        mock_driver, _mock_session = _make_mock_driver()
 
         with patch.object(driver, "create_vector_index") as MockCreateIndex:
             driver._ensure_vector_index(mock_driver)
 
-            MockCreateIndex.assert_not_called()
+            for call in MockCreateIndex.call_args_list:
+                assert call.kwargs["similarity_fn"] == "cosine"
+
+    def test_ensure_vector_index_drops_and_recreates_existing_indexes(self) -> None:
+        """An existing index is dropped, then recreated (stored vectors
+        re-indexed as-is — no re-embedding, no re-ingest)."""
+        mock_driver, mock_session = _make_mock_driver(
+            existing_index_names=["chunk_index", "entity_index"]
+        )
+
+        with patch.object(driver, "create_vector_index") as MockCreateIndex:
+            driver._ensure_vector_index(mock_driver)
+
+        # Every run() call that wasn't SHOW INDEXES was a DROP
+        run_queries = [c.args[0] for c in mock_session.run.call_args_list]
+        drop_queries = [q for q in run_queries if q.startswith("DROP INDEX")]
+        assert len(drop_queries) == 2
+        assert any("chunk_index" in q for q in drop_queries)
+        assert any("entity_index" in q for q in drop_queries)
+
+        # And both indexes were recreated after being dropped
+        assert MockCreateIndex.call_count == 2
+
+    def test_ensure_vector_index_does_not_drop_when_index_missing(self) -> None:
+        """No DROP is issued when the index does not exist yet."""
+        mock_driver, mock_session = _make_mock_driver()
+
+        with patch.object(driver, "create_vector_index") as MockCreateIndex:
+            driver._ensure_vector_index(mock_driver)
+
+        run_queries = [c.args[0] for c in mock_session.run.call_args_list]
+        assert not any(q.startswith("DROP INDEX") for q in run_queries)
+        assert MockCreateIndex.call_count == 2
 
     def test_ensure_vector_index_handles_exception(self) -> None:
         """Exceptions during index creation don't crash the app."""
@@ -149,15 +185,7 @@ class TestEnsureVectorIndex:
 
     def test_ensure_vector_index_uses_provider_config_dimensions(self) -> None:
         """Uses embedding_dimension from ProviderConfig."""
-        mock_driver = MagicMock()
-        mock_session = MagicMock()
-        mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
-        mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
-
-        # No existing indexes so it will call create_vector_index
-        mock_session.run.return_value = []
-        mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
-        mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
+        mock_driver, _mock_session = _make_mock_driver()
 
         with patch.object(driver, "Neo4jConfig") as MockNeo4jConfig, \
              patch.object(driver, "ProviderConfig") as MockProviderConfig, \

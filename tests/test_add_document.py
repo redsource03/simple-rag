@@ -68,8 +68,10 @@ class TestAddDocumentSuccess:
         assert result["tags"] == ["test"]
         assert result["title"] == "Test Doc"
 
-    def test_add_document_calls_pipeline_with_content(self) -> None:
-        """Pipeline is called with the document content via run_async(text=...)."""
+    def test_add_document_calls_pipeline_with_content_and_title_metadata(self) -> None:
+        """Pipeline is called with the document content via run_async(text=...),
+        and the title/source/tags travel as document_metadata so the Document
+        node carries them (search surfaces document_title from there)."""
         from simple_rag.tools.add_document import add_document
 
         mock_result = _make_mock_pipeline_result()
@@ -85,10 +87,44 @@ class TestAddDocumentSuccess:
                     datasource_id="tech-architecture",
                     content="Hello world",
                     title="Hello",
+                    source="https://example.com",
+                    tags=["greeting"],
                 )
             )
 
-        mock_pipeline.run_async.assert_awaited_once_with(text="Hello world")
+        mock_pipeline.run_async.assert_awaited_once_with(
+            text="Hello world",
+            document_metadata={
+                "title": "Hello",
+                "source": "https://example.com",
+                "tags": ["greeting"],
+            },
+        )
+
+    def test_add_document_title_only_metadata_when_no_source_or_tags(self) -> None:
+        """With no source/tags, document_metadata carries only the title."""
+        from simple_rag.tools.add_document import add_document
+
+        mock_result = _make_mock_pipeline_result()
+        mock_pipeline = MagicMock()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with patch(
+            "simple_rag.tools.add_document._get_kg_pipeline",
+            return_value=mock_pipeline,
+        ):
+            asyncio.run(
+                add_document(
+                    datasource_id="tech-architecture",
+                    content="content",
+                    title="Doc",
+                )
+            )
+
+        mock_pipeline.run_async.assert_awaited_once_with(
+            text="content",
+            document_metadata={"title": "Doc"},
+        )
 
     def test_add_document_default_tags_is_empty_list(self) -> None:
         """When tags is None, the result defaults to an empty list."""

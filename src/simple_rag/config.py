@@ -56,7 +56,7 @@ class ProviderConfig:
 
     # --- LLM settings ---
     llm_provider: str = field(default_factory=lambda: os.getenv("LLM_PROVIDER", "ollama"))
-    llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "mdq100/qwen3.5-coder:35b"))
+    llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "qwen-rag"))
     llm_base_url: str = field(default_factory=lambda: os.getenv("LLM_BASE_URL", "http://paulcab-ms-7d75:11434"))
     llm_api_key: str = field(default_factory=lambda: os.getenv("LLM_API_KEY", "change_me"))
     llm_max_tokens: int = field(default_factory=lambda: int(os.getenv("LLM_MAX_TOKENS", "4096")))
