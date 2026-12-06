@@ -1,13 +1,19 @@
 """Pipeline factory for SimpleKGPipeline.
 
 Creates ``SimpleKGPipeline`` instances using the schema loader,
-LLM factory, and graph driver.
+LLM factory, and graph driver. The extractor component is swapped for a
+counting wrapper so dropped chunks stay visible as an ingestion metric
+(see ``counting_extractor``).
 """
 
+import logging
 
+from neo4j_graphrag.components.entity_relation_extractor import LLMEntityRelationExtractor
 from neo4j_graphrag.components.text_splitters.fixed_size_splitter import FixedSizeSplitter
 from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
 
+from simple_rag.config import ConfigurationError
+from simple_rag.graph.counting_extractor import CountingEntityRelationExtractor, DroppedChunkCounter
 from simple_rag.graph.driver import _ensure_vector_index, _get_driver
 from simple_rag.llm.factory import _get_embedder, _get_llm
 from simple_rag.schema_loader import build_pipeline_config
@@ -16,12 +22,55 @@ from simple_rag.schema_loader import build_pipeline_config
 _DEFAULT_CHUNK_SIZE = 2800
 _DEFAULT_CHUNK_OVERLAP = 400
 
+logger = logging.getLogger(__name__)
+
+
+def _install_counting_extractor(pipeline: SimpleKGPipeline, counter: DroppedChunkCounter) -> None:
+    """Replace the pipeline's extractor with a counting wrapper.
+
+    The wrapper reconstructs the extractor from the inner component's own
+    configuration (llm, prompt template, lexical graph, error policy,
+    concurrency, structured output) and delegates all extraction work to
+    ``LLMEntityRelationExtractor`` — only the per-chunk result is observed.
+
+    Args:
+        pipeline: The ``SimpleKGPipeline`` whose ``extractor`` node is replaced.
+        counter: Counter incremented for each dropped chunk.
+
+    Raises:
+        ConfigurationError: If the pipeline's extractor is not an
+            ``LLMEntityRelationExtractor`` (the counter would report a
+            meaningless zero).
+    """
+    inner_pipeline = pipeline.runner.pipeline
+    # The library's get_node_by_name return annotation is the graph TypeVar,
+    # which mypy binds to PipelineNode; the node in a Pipeline is a
+    # TaskPipelineNode (which carries the component).
+    node = inner_pipeline.get_node_by_name("extractor")
+    inner = getattr(node, "component")
+    if not isinstance(inner, LLMEntityRelationExtractor):
+        raise ConfigurationError(
+            f"Pipeline extractor is {type(inner).__name__}, not "
+            f"LLMEntityRelationExtractor; cannot install the dropped-chunk counter."
+        )
+
+    counting = CountingEntityRelationExtractor(
+        counter=counter,
+        llm=inner.llm,
+        prompt_template=inner.prompt_template,
+        create_lexical_graph=inner.create_lexical_graph,
+        on_error=inner.on_error,
+        max_concurrency=inner.max_concurrency,
+        use_structured_output=inner.use_structured_output,
+    )
+    inner_pipeline.set_component("extractor", counting)
+
 
 def _get_kg_pipeline(
     datasource_id: str,
     chunk_size: int = _DEFAULT_CHUNK_SIZE,
     chunk_overlap: int = _DEFAULT_CHUNK_OVERLAP,
-) -> SimpleKGPipeline:
+) -> tuple[SimpleKGPipeline, DroppedChunkCounter]:
     """Create a ``SimpleKGPipeline`` for the given datasource_id.
 
     Args:
@@ -30,7 +79,8 @@ def _get_kg_pipeline(
         chunk_overlap: Text chunk overlap (default: 400).
 
     Returns:
-        A configured ``SimpleKGPipeline`` instance.
+        A ``(pipeline, counter)`` tuple: a configured ``SimpleKGPipeline`` and
+        the dropped-chunk counter its extractor increments.
 
     Raises:
         ValueError: If the datasource_id is not found in predefined schemas.
@@ -61,4 +111,8 @@ def _get_kg_pipeline(
         from_file=False,
     )
 
-    return pipeline
+    # Swap the extractor for a counting wrapper so dropped chunks are visible.
+    counter = DroppedChunkCounter()
+    _install_counting_extractor(pipeline, counter)
+
+    return pipeline, counter

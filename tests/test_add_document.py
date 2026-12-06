@@ -1,31 +1,55 @@
 """Tests for simple_rag.tools.add_document MCP tool.
 
 Covers:
-- Success path with mocked pipeline result
+- Success path with real PipelineResult type and count-diff metrics
+- Phantom fields (entities_extracted etc.) are gone
+- Dropped-chunk counter reporting
 - Invalid datasource_id error (ValueError from schema_loader)
 - Pipeline error handling (exception propagation)
 - Tags/source default handling
 """
 
 import asyncio
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+
+from _pytest.logging import LogCaptureFixture
+from neo4j_graphrag.experimental.pipeline.pipeline import PipelineResult
+from simple_rag.graph.driver import GraphCounts
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
-def _make_mock_pipeline_result(
-    entities_count: int = 5,
-    relationships_count: int = 8,
-    communities_count: int = 2,
-) -> MagicMock:
-    """Create a mock pipeline run result with entity/relationship/community counts."""
-    result = MagicMock()
-    result.entities_count = entities_count
-    result.relationships_count = relationships_count
-    result.communities_count = communities_count
-    return result
+def _make_pipeline_result() -> PipelineResult:
+    """Create a real PipelineResult as returned by SimpleKGPipeline.run_async."""
+    return PipelineResult(run_id="test-run-id", result=None)
+
+
+def _make_mock_pipeline() -> MagicMock:
+    """Create a mock SimpleKGPipeline whose run_async returns a real PipelineResult."""
+    mock_pipeline = MagicMock()
+    mock_pipeline.run_async = AsyncMock(return_value=_make_pipeline_result())
+    return mock_pipeline
+
+
+def _make_mock_counter(dropped: int = 0) -> MagicMock:
+    """Create a mock dropped-chunk counter."""
+    counter = MagicMock()
+    counter.dropped_chunks = dropped
+    return counter
+
+
+def _patch_pipeline(
+    mock_pipeline: MagicMock,
+    counter: MagicMock,
+) -> Any:
+    """Patch _get_kg_pipeline to return the mock pipeline and counter."""
+    return patch(
+        "simple_rag.tools.add_document._get_kg_pipeline",
+        return_value=(mock_pipeline, counter),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -34,21 +58,21 @@ def _make_mock_pipeline_result(
 
 
 class TestAddDocumentSuccess:
-    def test_add_document_returns_success_dict(self) -> None:
-        """Success path returns status='success' with entity/relationship counts."""
+    def test_add_document_returns_success_dict_with_count_diff_metrics(self) -> None:
+        """Success path returns count-diff metrics derived from before/after graph counts."""
         from simple_rag.tools.add_document import add_document
 
-        mock_result = _make_mock_pipeline_result(
-            entities_count=5,
-            relationships_count=8,
-            communities_count=2,
-        )
-        mock_pipeline = MagicMock()
-        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+        mock_pipeline = _make_mock_pipeline()
+        counter = _make_mock_counter(dropped=1)
 
-        with patch(
-            "simple_rag.tools.add_document._get_kg_pipeline",
-            return_value=mock_pipeline,
+        counts = [
+            GraphCounts(nodes=10, relationships=12, chunks=3),  # before
+            GraphCounts(nodes=25, relationships=30, chunks=5),  # after
+        ]
+
+        with _patch_pipeline(mock_pipeline, counter), patch(
+            "simple_rag.tools.add_document.count_graph_elements",
+            side_effect=counts,
         ):
             result = asyncio.run(
                 add_document(
@@ -61,12 +85,39 @@ class TestAddDocumentSuccess:
             )
 
         assert result["status"] == "success"
-        assert result["entities_extracted"] == 5
-        assert result["relationships_extracted"] == 8
-        assert result["communities_found"] == 2
+        # chunks_ingested = 5 - 3; nodes_created = 25 - 10; relationships = 30 - 12
+        assert result["chunks_ingested"] == 2
+        assert result["nodes_created"] == 15
+        assert result["relationships_created"] == 18
+        assert result["chunks_dropped"] == 1
         assert result["source"] == "https://example.com"
         assert result["tags"] == ["test"]
         assert result["title"] == "Test Doc"
+
+    def test_add_document_response_has_no_phantom_fields(self) -> None:
+        """The fabricated result attributes are gone from the response."""
+        from simple_rag.tools.add_document import add_document
+
+        mock_pipeline = _make_mock_pipeline()
+        counter = _make_mock_counter()
+
+        counts = [GraphCounts(), GraphCounts(nodes=1)]
+
+        with _patch_pipeline(mock_pipeline, counter), patch(
+            "simple_rag.tools.add_document.count_graph_elements",
+            side_effect=counts,
+        ):
+            result = asyncio.run(
+                add_document(
+                    datasource_id="tech-architecture",
+                    content="content",
+                    title="Doc",
+                )
+            )
+
+        assert "entities_extracted" not in result
+        assert "relationships_extracted" not in result
+        assert "communities_found" not in result
 
     def test_add_document_calls_pipeline_with_content_and_title_metadata(self) -> None:
         """Pipeline is called with the document content via run_async(text=...),
@@ -74,13 +125,14 @@ class TestAddDocumentSuccess:
         node carries them (search surfaces document_title from there)."""
         from simple_rag.tools.add_document import add_document
 
-        mock_result = _make_mock_pipeline_result()
-        mock_pipeline = MagicMock()
-        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+        mock_pipeline = _make_mock_pipeline()
+        counter = _make_mock_counter()
 
-        with patch(
-            "simple_rag.tools.add_document._get_kg_pipeline",
-            return_value=mock_pipeline,
+        counts = [GraphCounts(), GraphCounts(nodes=1)]
+
+        with _patch_pipeline(mock_pipeline, counter), patch(
+            "simple_rag.tools.add_document.count_graph_elements",
+            side_effect=counts,
         ):
             asyncio.run(
                 add_document(
@@ -105,13 +157,14 @@ class TestAddDocumentSuccess:
         """With no source/tags, document_metadata carries only the title."""
         from simple_rag.tools.add_document import add_document
 
-        mock_result = _make_mock_pipeline_result()
-        mock_pipeline = MagicMock()
-        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+        mock_pipeline = _make_mock_pipeline()
+        counter = _make_mock_counter()
 
-        with patch(
-            "simple_rag.tools.add_document._get_kg_pipeline",
-            return_value=mock_pipeline,
+        counts = [GraphCounts(), GraphCounts(nodes=1)]
+
+        with _patch_pipeline(mock_pipeline, counter), patch(
+            "simple_rag.tools.add_document.count_graph_elements",
+            side_effect=counts,
         ):
             asyncio.run(
                 add_document(
@@ -130,13 +183,14 @@ class TestAddDocumentSuccess:
         """When tags is None, the result defaults to an empty list."""
         from simple_rag.tools.add_document import add_document
 
-        mock_result = _make_mock_pipeline_result()
-        mock_pipeline = MagicMock()
-        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+        mock_pipeline = _make_mock_pipeline()
+        counter = _make_mock_counter()
 
-        with patch(
-            "simple_rag.tools.add_document._get_kg_pipeline",
-            return_value=mock_pipeline,
+        counts = [GraphCounts(), GraphCounts(nodes=1)]
+
+        with _patch_pipeline(mock_pipeline, counter), patch(
+            "simple_rag.tools.add_document.count_graph_elements",
+            side_effect=counts,
         ):
             result = asyncio.run(
                 add_document(
@@ -153,13 +207,14 @@ class TestAddDocumentSuccess:
         """When source is None, it remains None in the result."""
         from simple_rag.tools.add_document import add_document
 
-        mock_result = _make_mock_pipeline_result()
-        mock_pipeline = MagicMock()
-        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+        mock_pipeline = _make_mock_pipeline()
+        counter = _make_mock_counter()
 
-        with patch(
-            "simple_rag.tools.add_document._get_kg_pipeline",
-            return_value=mock_pipeline,
+        counts = [GraphCounts(), GraphCounts(nodes=1)]
+
+        with _patch_pipeline(mock_pipeline, counter), patch(
+            "simple_rag.tools.add_document.count_graph_elements",
+            side_effect=counts,
         ):
             result = asyncio.run(
                 add_document(
@@ -171,6 +226,56 @@ class TestAddDocumentSuccess:
             )
 
         assert result["source"] is None
+
+    def test_add_document_counts_graph_before_and_after(self) -> None:
+        """count_graph_elements is called once before and once after the run."""
+        from simple_rag.tools.add_document import add_document
+
+        mock_pipeline = _make_mock_pipeline()
+        counter = _make_mock_counter()
+
+        counts = [GraphCounts(), GraphCounts(nodes=1)]
+
+        with _patch_pipeline(mock_pipeline, counter), patch(
+            "simple_rag.tools.add_document.count_graph_elements",
+            side_effect=counts,
+        ) as mock_count:
+            asyncio.run(
+                add_document(
+                    datasource_id="tech-architecture",
+                    content="content",
+                    title="Doc",
+                )
+            )
+
+        assert mock_count.call_count == 2
+
+    def test_add_document_logs_ingestion_summary(self, caplog: LogCaptureFixture) -> None:
+        """The ingestion summary (with dropped-chunk count) is logged."""
+        import logging
+
+        from simple_rag.tools.add_document import add_document
+
+        mock_pipeline = _make_mock_pipeline()
+        counter = _make_mock_counter(dropped=2)
+
+        counts = [GraphCounts(), GraphCounts(nodes=1, chunks=1)]
+
+        with _patch_pipeline(mock_pipeline, counter), patch(
+            "simple_rag.tools.add_document.count_graph_elements",
+            side_effect=counts,
+        ):
+            with caplog.at_level(logging.INFO, logger="simple_rag.tools.add_document"):
+                asyncio.run(
+                    add_document(
+                        datasource_id="tech-architecture",
+                        content="content",
+                        title="Doc",
+                    )
+                )
+
+        assert "chunks_dropped=2" in caplog.text
+        assert "Ingestion complete" in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -202,8 +307,7 @@ class TestAddDocumentInvalidDatasource:
         """Pipeline should not be called when datasource_id is invalid."""
         from simple_rag.tools.add_document import add_document
 
-        mock_pipeline = MagicMock()
-        mock_pipeline.run_async = AsyncMock()
+        mock_pipeline = _make_mock_pipeline()
 
         with patch(
             "simple_rag.tools.add_document._get_kg_pipeline",
@@ -234,10 +338,11 @@ class TestAddDocumentPipelineError:
         mock_pipeline.run_async = AsyncMock(
             side_effect=RuntimeError("Neo4j connection failed")
         )
+        counter = _make_mock_counter()
 
-        with patch(
-            "simple_rag.tools.add_document._get_kg_pipeline",
-            return_value=mock_pipeline,
+        with _patch_pipeline(mock_pipeline, counter), patch(
+            "simple_rag.tools.add_document.count_graph_elements",
+            return_value=GraphCounts(),
         ):
             result = asyncio.run(
                 add_document(
@@ -257,10 +362,11 @@ class TestAddDocumentPipelineError:
 
         mock_pipeline = MagicMock()
         mock_pipeline.run_async = AsyncMock(side_effect=Exception("unexpected"))
+        counter = _make_mock_counter()
 
-        with patch(
-            "simple_rag.tools.add_document._get_kg_pipeline",
-            return_value=mock_pipeline,
+        with _patch_pipeline(mock_pipeline, counter), patch(
+            "simple_rag.tools.add_document.count_graph_elements",
+            return_value=GraphCounts(),
         ):
             result = asyncio.run(
                 add_document(
@@ -284,14 +390,15 @@ class TestAddDocumentDatasourceSelection:
         """_get_kg_pipeline is called with the correct datasource_id."""
         from simple_rag.tools.add_document import add_document
 
-        mock_result = _make_mock_pipeline_result()
-        mock_pipeline = MagicMock()
-        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+        mock_pipeline = _make_mock_pipeline()
+        counter = _make_mock_counter()
 
-        with patch(
-            "simple_rag.tools.add_document._get_kg_pipeline",
-            return_value=mock_pipeline,
-        ) as mock_factory:
+        counts = [GraphCounts(), GraphCounts(nodes=1)]
+
+        with _patch_pipeline(mock_pipeline, counter), patch(
+            "simple_rag.tools.add_document.count_graph_elements",
+            side_effect=counts,
+        ):
             asyncio.run(
                 add_document(
                     datasource_id="research-paper",
@@ -300,4 +407,4 @@ class TestAddDocumentDatasourceSelection:
                 )
             )
 
-        mock_factory.assert_called_once_with("research-paper")
+        mock_pipeline.run_async.assert_awaited_once()

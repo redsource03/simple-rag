@@ -2,16 +2,36 @@
 
 Config-driven provider selection (OpenAI or Ollama) via environment variables.
 No code-level provider branching in tool modules.
+
+Configuration is honest: defaults are neutral (localhost URLs, no machine
+names), the model settings have no baked-in defaults (a missing model raises
+a clear configuration error when the factory builds the client), and each
+concern has exactly one config path — ``LLM_BASE_URL``/``LLM_API_KEY`` for
+the LLM client, ``EMBEDDING_BASE_URL``/``EMBEDDING_API_KEY`` for the
+embedding client, regardless of provider.
 """
 
 import os
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 
 from dotenv import load_dotenv
 
 # Load environment variables once at module import
 load_dotenv()
+
+
+# ---------------------------------------------------------------------------
+# Config errors
+# ---------------------------------------------------------------------------
+
+
+class ConfigurationError(ValueError):
+    """Raised when the environment is missing or misconfigures the application.
+
+    Subclasses ``ValueError`` so existing error handling keeps working;
+    callers that want to distinguish configuration problems can catch this.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -27,7 +47,6 @@ class Neo4jConfig:
     database: str = field(default_factory=lambda: os.getenv("NEO4J_DATABASE", "neo4j"))
     username: str = field(default_factory=lambda: os.getenv("NEO4J_USERNAME", "neo4j"))
     password: str = field(default_factory=lambda: os.getenv("NEO4J_PASSWORD", "password"))
-    auth_token: str = field(default_factory=lambda: os.getenv("NEO4J_AUTH", "neo4j/password"))
 
     # Connection pooling
     max_connection_lifetime: int = 3600
@@ -45,35 +64,60 @@ class Neo4jConfig:
         return cls()
 
 
+def _get_float_env(name: str, default: Optional[float] = None) -> Optional[float]:
+    """Read an optional float environment variable.
+
+    Raises:
+        ConfigurationError: If the variable is set but not a valid number.
+    """
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        raise ConfigurationError(
+            f"Environment variable {name} must be a number, got {raw!r}"
+        ) from None
+
+
 @dataclass
 class ProviderConfig:
     """Unified provider configuration for LLM and embedding.
 
-    Replaces the split OllamaConfig / RAGConfig. The provider is selected
-    via ``LLM_PROVIDER`` and ``EMBEDDING_PROVIDER`` env vars (``"openai"``
-    or ``"ollama"``).
+    The provider is selected via ``LLM_PROVIDER`` and ``EMBEDDING_PROVIDER``
+    env vars (``"openai"`` or ``"ollama"``). The LLM client is configured
+    exclusively through ``LLM_MODEL``/``LLM_BASE_URL``/``LLM_API_KEY``, the
+    embedding client through ``EMBEDDING_MODEL``/``EMBEDDING_BASE_URL``/
+    ``EMBEDDING_API_KEY`` — there are no provider-specific duplicates.
     """
 
     # --- LLM settings ---
     llm_provider: str = field(default_factory=lambda: os.getenv("LLM_PROVIDER", "ollama"))
-    llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "qwen-rag"))
-    llm_base_url: str = field(default_factory=lambda: os.getenv("LLM_BASE_URL", "http://paulcab-ms-7d75:11434"))
-    llm_api_key: str = field(default_factory=lambda: os.getenv("LLM_API_KEY", "change_me"))
+    # No baked-in default: a missing model raises a clear configuration error.
+    llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", ""))
+    # Empty default: the factory falls back to the provider default
+    # (api.openai.com for openai, http://localhost:11434 for ollama).
+    llm_base_url: str = field(default_factory=lambda: os.getenv("LLM_BASE_URL", ""))
+    # Empty default: bare Ollama ignores the key; a proxy/OpenAI needs a real one.
+    llm_api_key: str = field(default_factory=lambda: os.getenv("LLM_API_KEY", ""))
+    # Opt-in per-request ceiling in seconds. Unset (default) means no
+    # timeout — slow-but-alive extractions are never killed.
+    llm_timeout: Optional[float] = field(
+        default_factory=lambda: _get_float_env("LLM_TIMEOUT")
+    )
     llm_max_tokens: int = field(default_factory=lambda: int(os.getenv("LLM_MAX_TOKENS", "4096")))
     llm_temperature: float = field(default_factory=lambda: float(os.getenv("LLM_TEMPERATURE", "0.0")))
 
     # --- Embedding settings ---
     embedding_provider: str = field(default_factory=lambda: os.getenv("EMBEDDING_PROVIDER", "ollama"))
-    embedding_model: str = field(default_factory=lambda: os.getenv("EMBEDDING_MODEL", "qwen3-embedding-cpu"))
-    embedding_base_url: str = field(default_factory=lambda: os.getenv("EMBEDDING_BASE_URL", "http://paulcab-ms-7d75:11434"))
-    embedding_api_key: str = field(default_factory=lambda: os.getenv("EMBEDDING_API_KEY", "change_me"))
+    # No baked-in default: a missing model raises a clear configuration error.
+    embedding_model: str = field(default_factory=lambda: os.getenv("EMBEDDING_MODEL", ""))
+    embedding_base_url: str = field(default_factory=lambda: os.getenv("EMBEDDING_BASE_URL", ""))
+    embedding_api_key: str = field(default_factory=lambda: os.getenv("EMBEDDING_API_KEY", ""))
     embedding_dimension: int = field(default_factory=lambda: int(os.getenv("EMBEDDING_DIMENSION", "2560")))
 
-    # --- Provider-specific fields ---
-    openai_base_url: str = field(default_factory=lambda: os.getenv("OPENAI_BASE_URL", ""))
-    openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
-    ollama_base_url: str = field(default_factory=lambda: os.getenv("OLLAMA_BASE_URL", "http://paulcab-ms-7d75:11434"))
-    ollama_api_key: str = field(default_factory=lambda: os.getenv("OLLAMA_API_KEY", "change_me"))
+    # --- Ollama-specific tuning ---
     ollama_max_concurrency: int = field(default_factory=lambda: int(os.getenv("OLLAMA_MAX_CONCURRENCY", "1")))
     ollama_num_ctx: int = field(default_factory=lambda: int(os.getenv("OLLAMA_CTX", "32768")))
     ollama_num_keep_alive: str = field(default_factory=lambda: os.getenv("OLLAMA_NUM_KEEP_ALIVE", "30m"))

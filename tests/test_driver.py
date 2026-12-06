@@ -96,7 +96,7 @@ class TestGetDriver:
 # ---------------------------------------------------------------------------
 
 
-def _make_mock_driver(existing_index_names: list[str] = ()) -> tuple[MagicMock, MagicMock]:
+def _make_mock_driver(existing_index_names: list[str] = []) -> tuple[MagicMock, MagicMock]:
     """Create a mock driver whose SHOW INDEXES returns *existing_index_names*.
 
     Returns:
@@ -204,3 +204,88 @@ class TestEnsureVectorIndex:
             assert MockCreateIndex.call_count == 2
             for call_args in MockCreateIndex.call_args_list:
                 assert call_args.kwargs["dimensions"] == 2048
+
+
+# ---------------------------------------------------------------------------
+# count_graph_elements
+# ---------------------------------------------------------------------------
+
+
+def _make_count_driver(nodes: int, relationships: int, chunks: int) -> tuple[MagicMock, MagicMock]:
+    """Create a mock driver whose count query returns the given counts."""
+    mock_driver = MagicMock()
+    mock_session = MagicMock()
+    record = MagicMock()
+    record.__getitem__ = lambda _self, key: {
+        "nodes": nodes,
+        "relationships": relationships,
+        "chunks": chunks,
+    }[key]
+    mock_session.run.return_value.single.return_value = record
+    mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
+    mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
+    return mock_driver, mock_session
+
+
+class TestCountGraphElements:
+    def test_count_graph_elements_returns_counts(self) -> None:
+        """Counts are read from the count query record."""
+        mock_driver, _mock_session = _make_count_driver(
+            nodes=42, relationships=99, chunks=7
+        )
+
+        with patch.object(driver, "Neo4jConfig") as MockNeo4jConfig:
+            mock_neo4j = MagicMock(spec=Neo4jConfig)
+            mock_neo4j.database = "testdb"
+            MockNeo4jConfig.from_env.return_value = mock_neo4j
+
+            counts = driver.count_graph_elements(mock_driver)
+
+        assert counts == driver.GraphCounts(
+            nodes=42, relationships=99, chunks=7
+        )
+
+    def test_count_graph_elements_uses_configured_database(self) -> None:
+        """The session is opened on the configured database."""
+        mock_driver, mock_session = _make_count_driver(1, 2, 3)
+
+        with patch.object(driver, "Neo4jConfig") as MockNeo4jConfig:
+            mock_neo4j = MagicMock(spec=Neo4jConfig)
+            mock_neo4j.database = "testdb"
+            MockNeo4jConfig.from_env.return_value = mock_neo4j
+
+            driver.count_graph_elements(mock_driver)
+
+        mock_driver.session.assert_called_once_with(database="testdb")
+        assert mock_session.run.called
+
+    def test_count_graph_elements_query_counts_independently(self) -> None:
+        """The counting query uses chained WITH so counts never cross-product."""
+        mock_driver, mock_session = _make_count_driver(1, 2, 3)
+
+        with patch.object(driver, "Neo4jConfig") as MockNeo4jConfig:
+            mock_neo4j = MagicMock(spec=Neo4jConfig)
+            mock_neo4j.database = "testdb"
+            MockNeo4jConfig.from_env.return_value = mock_neo4j
+
+            driver.count_graph_elements(mock_driver)
+
+        query = mock_session.run.call_args.args[0]
+        assert "WITH count(n) AS nodes" in query
+        assert "WITH nodes, count(r) AS relationships" in query
+        assert "count(c:Chunk)" in query or "count(c)" in query
+
+    def test_count_graph_elements_uses_singleton_driver_when_none_given(self) -> None:
+        """With no driver argument, the singleton _get_driver() is used."""
+        with patch.object(driver, "_get_driver") as MockGetDriver, \
+             patch.object(driver, "Neo4jConfig") as MockNeo4jConfig:
+            mock_neo4j = MagicMock(spec=Neo4jConfig)
+            mock_neo4j.database = "neo4j"
+            MockNeo4jConfig.from_env.return_value = mock_neo4j
+            mock_driver, _mock_session = _make_count_driver(0, 0, 0)
+            MockGetDriver.return_value = mock_driver
+
+            counts = driver.count_graph_elements()
+
+        assert counts == driver.GraphCounts()
+        MockGetDriver.assert_called_once()

@@ -1,8 +1,9 @@
-"""Neo4j driver lifecycle and vector index management.
+"""Neo4j driver lifecycle, vector index management, and graph counting.
 
 Provides:
 - ``_get_driver()`` — singleton driver instance
 - ``_ensure_vector_index()`` — creates chunk_index and entity_index if missing
+- ``count_graph_elements()`` — node/relationship/Chunk counts for metrics
 
 The vector indexes use cosine similarity. On upgrade, an existing index is
 dropped and recreated so existing stored vectors are re-indexed as-is —
@@ -11,6 +12,7 @@ the index structure is rebuilt).
 """
 
 import logging
+from dataclasses import dataclass
 from typing import Literal, Optional
 
 import neo4j
@@ -33,6 +35,21 @@ _ENTITY_INDEX = "entity_index"
 
 # Similarity function for all vector indexes (library expects this literal)
 _SIMILARITY_FN: Literal["euclidean", "cosine"] = "cosine"
+
+
+@dataclass(frozen=True)
+class GraphCounts:
+    """Snapshot of graph element counts used for ingestion metrics.
+
+    Attributes:
+        nodes: Total number of nodes in the graph.
+        relationships: Total number of relationships in the graph.
+        chunks: Number of ``Chunk``-labeled nodes (lexical graph chunks).
+    """
+
+    nodes: int = 0
+    relationships: int = 0
+    chunks: int = 0
 
 
 def _get_driver() -> Driver:
@@ -113,3 +130,42 @@ def _ensure_vector_index(driver: Driver) -> None:
     except Exception:
         # Index creation is best-effort; don't block pipeline creation
         logger.exception("Vector index creation failed (best-effort)")
+
+
+# Counting query: each count runs over an independent pattern in its own
+# clause (chained WITH), so the counts never cross-product.
+_COUNT_GRAPH_QUERY = """
+MATCH (n)
+WITH count(n) AS nodes
+MATCH ()-[r]->()
+WITH nodes, count(r) AS relationships
+MATCH (c:Chunk)
+RETURN nodes, relationships, count(c) AS chunks
+"""
+
+
+def count_graph_elements(driver: Optional[Driver] = None) -> GraphCounts:
+    """Count nodes, relationships, and Chunk nodes in the graph.
+
+    Used by ingestion to report real metrics: the counts before and after a
+    pipeline run are differenced to derive chunks/nodes/relationships
+    created.
+
+    Args:
+        driver: Optional driver instance (defaults to the singleton).
+
+    Returns:
+        A ``GraphCounts`` snapshot.
+    """
+    if driver is None:
+        driver = _get_driver()
+    neo4j_config = Neo4jConfig.from_env()
+    with driver.session(database=neo4j_config.database) as session:
+        record = session.run(_COUNT_GRAPH_QUERY).single()
+        if record is None:
+            raise RuntimeError("Graph count query returned no record")
+        return GraphCounts(
+            nodes=int(record["nodes"]),
+            relationships=int(record["relationships"]),
+            chunks=int(record["chunks"]),
+        )

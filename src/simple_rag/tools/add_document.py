@@ -3,15 +3,25 @@
 Adds a document to the knowledge graph using the SimpleKGPipeline for the
 given datasource_id. Uses schema_loader for datasource validation.
 
-Returns a structured result with entity/relationship/community counts on
-success, or an error dict on failure.
+Metrics are real: the graph is counted before and after the pipeline run and
+the counts are differenced (``chunks_ingested``, ``nodes_created``,
+``relationships_created``). Dropped chunks — chunks whose extraction produced
+nothing under ``on_error="IGNORE"`` — are counted by the pipeline's counting
+extractor and reported as ``chunks_dropped``.
+
+Returns a structured result with the ingestion metrics on success, or an
+error dict on failure.
 """
 
+import logging
 from typing import Any, Optional
 
 from fastmcp import FastMCP
 
+from simple_rag.graph.driver import count_graph_elements
 from simple_rag.graph.pipeline import _get_kg_pipeline
+
+logger = logging.getLogger(__name__)
 
 # The MCP server instance is injected by the caller (main.py or mcp_server.py).
 # This module is imported after the server is created so the decorator works.
@@ -46,9 +56,10 @@ async def add_document(
             {
                 "status": "success",
                 "title": str,
-                "entities_extracted": int,
-                "relationships_extracted": int,
-                "communities_found": int,
+                "chunks_ingested": int,
+                "nodes_created": int,
+                "relationships_created": int,
+                "chunks_dropped": int,
                 "source": str | None,
                 "tags": list[str],
                 "message": str,
@@ -62,7 +73,13 @@ async def add_document(
     """
     try:
         # _get_kg_pipeline validates datasource_id via schema_loader internally
-        kg_pipeline = _get_kg_pipeline(datasource_id)
+        # and returns the dropped-chunk counter for this run.
+        kg_pipeline, dropped_counter = _get_kg_pipeline(datasource_id)
+
+        # Count the graph before the run so the after-count can be differenced
+        # into real metrics (entity resolution can MERGE nodes across runs, so
+        # these are net changes, not exact per-run totals).
+        before = count_graph_elements()
 
         # Run the knowledge graph pipeline on the text. The title/source/tags
         # travel as document metadata so the Document node carries them and
@@ -73,20 +90,41 @@ async def add_document(
         if tags:
             document_metadata["tags"] = tags
 
-        result = await kg_pipeline.run_async(
+        await kg_pipeline.run_async(
             text=content,
             document_metadata=document_metadata,
+        )
+
+        after = count_graph_elements()
+
+        chunks_ingested = after.chunks - before.chunks
+        nodes_created = after.nodes - before.nodes
+        relationships_created = after.relationships - before.relationships
+        chunks_dropped = dropped_counter.dropped_chunks
+
+        logger.info(
+            "Ingestion complete for '%s': chunks_ingested=%d nodes_created=%d "
+            "relationships_created=%d chunks_dropped=%d",
+            title,
+            chunks_ingested,
+            nodes_created,
+            relationships_created,
+            chunks_dropped,
         )
 
         return {
             "status": "success",
             "title": title,
-            "entities_extracted": result.entities_count if hasattr(result, "entities_count") else 0,
-            "relationships_extracted": result.relationships_count if hasattr(result, "relationships_count") else 0,
-            "communities_found": result.communities_count if hasattr(result, "communities_count") else 0,
+            "chunks_ingested": chunks_ingested,
+            "nodes_created": nodes_created,
+            "relationships_created": relationships_created,
+            "chunks_dropped": chunks_dropped,
             "source": source,
             "tags": tags or [],
-            "message": "Extracted entities and relationships, built community summaries",
+            "message": (
+                f"Ingested {chunks_ingested} chunk(s); created {nodes_created} "
+                f"node(s) and {relationships_created} relationship(s)."
+            ),
         }
 
     except ValueError as exc:

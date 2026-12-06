@@ -2,15 +2,16 @@
 
 Covers:
 - Environment variable loading
-- Default values
+- Default values (neutral, no baked-in models)
 - AppConfig.to_dict() serialization
 - ProviderConfig OpenAI vs Ollama selection logic
+- ConfigurationError for invalid LLM_TIMEOUT
 """
 
 import pytest
-
 from simple_rag.config import (
     AppConfig,
+    ConfigurationError,
     MCPConfig,
     Neo4jConfig,
     ProviderConfig,
@@ -28,10 +29,13 @@ class TestNeo4jConfig:
         assert config.database == "neo4j"
         assert config.username == "neo4j"
         assert config.password == "password"
-        assert config.auth_token == "neo4j/password"
         assert config.max_connection_lifetime == 3600
         assert config.max_connection_pool_size == 50
         assert config.connection_acquisition_timeout == 60
+
+    def test_no_auth_token_field(self) -> None:
+        """The dead NEO4J_AUTH path is gone (username/password is the only auth)."""
+        assert not hasattr(Neo4jConfig(), "auth_token")
 
     def test_auth_property(self) -> None:
         config = Neo4jConfig()
@@ -56,18 +60,64 @@ class TestNeo4jConfig:
 
 class TestProviderConfig:
     def test_defaults_ollama(self, monkeypatch: "pytest.MonkeyPatch") -> None:
-        monkeypatch.delenv("OLLAMA_NUM_KEEP_ALIVE", raising=False)
+        # Make defaults env-independent: the local .env may set any of these.
+        for var in (
+            "LLM_PROVIDER",
+            "LLM_MODEL",
+            "LLM_BASE_URL",
+            "LLM_API_KEY",
+            "LLM_TIMEOUT",
+            "LLM_MAX_TOKENS",
+            "LLM_TEMPERATURE",
+            "EMBEDDING_PROVIDER",
+            "EMBEDDING_MODEL",
+            "EMBEDDING_BASE_URL",
+            "EMBEDDING_API_KEY",
+            "EMBEDDING_DIMENSION",
+            "OLLAMA_MAX_CONCURRENCY",
+            "OLLAMA_CTX",
+            "OLLAMA_NUM_KEEP_ALIVE",
+        ):
+            monkeypatch.delenv(var, raising=False)
         config = ProviderConfig()
         assert config.llm_provider == "ollama"
         assert config.embedding_provider == "ollama"
-        assert config.llm_model == "qwen-rag"
-        assert config.embedding_model == "qwen3-embedding-cpu"
+        # No baked-in model defaults — a missing model must raise later.
+        assert config.llm_model == ""
+        assert config.embedding_model == ""
+        # Neutral, empty base URLs — the factory applies provider defaults.
+        assert config.llm_base_url == ""
+        assert config.embedding_base_url == ""
+        assert config.llm_api_key == ""
+        assert config.embedding_api_key == ""
+        # No timeout by default (opt-in via LLM_TIMEOUT).
+        assert config.llm_timeout is None
         assert config.llm_max_tokens == 4096
         assert config.llm_temperature == 0.0
         assert config.embedding_dimension == 2560
         assert config.ollama_max_concurrency == 1
         assert config.ollama_num_ctx == 32768
         assert config.ollama_num_keep_alive == "30m"
+
+    def test_no_provider_specific_url_or_key_fields(
+        self, monkeypatch: "pytest.MonkeyPatch"
+    ) -> None:
+        """The duplicated OPENAI_*/OLLAMA_* URL/key paths are consolidated away."""
+        config = ProviderConfig()
+        assert not hasattr(config, "openai_base_url")
+        assert not hasattr(config, "openai_api_key")
+        assert not hasattr(config, "ollama_base_url")
+        assert not hasattr(config, "ollama_api_key")
+
+    def test_llm_timeout_from_env(self, monkeypatch: "pytest.MonkeyPatch") -> None:
+        monkeypatch.setenv("LLM_TIMEOUT", "120")
+        config = ProviderConfig()
+        assert config.llm_timeout == 120.0
+
+    def test_llm_timeout_invalid_raises(self, monkeypatch: "pytest.MonkeyPatch") -> None:
+        monkeypatch.setenv("LLM_TIMEOUT", "not-a-number")
+        with pytest.raises(ConfigurationError):
+            ProviderConfig()
 
     def test_defaults_openai(self, monkeypatch: "pytest.MonkeyPatch") -> None:
         monkeypatch.setenv("LLM_PROVIDER", "openai")
