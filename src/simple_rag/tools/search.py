@@ -19,6 +19,7 @@ are bound as a Cypher ``$entity_types`` parameter (never string-interpolated),
 and the alternation is built from the schema's validated relationship types.
 """
 
+import logging
 from typing import Any, Optional
 
 from fastmcp import FastMCP
@@ -26,9 +27,12 @@ from neo4j import Record
 from neo4j_graphrag.retrievers import VectorCypherRetriever
 from neo4j_graphrag.types import RetrieverResultItem
 
+from simple_rag.config import ConfigurationError
 from simple_rag.graph.driver import _get_driver
 from simple_rag.llm.factory import _get_embedder
 from simple_rag.schema_loader import resolve_schema, validate_entity_types
+
+logger = logging.getLogger(__name__)
 
 # Canonical retrieval query template (ADR-0002). Placeholders:
 #   {relationship_alternation} — schema relationship types joined as a Cypher
@@ -49,8 +53,9 @@ WHERE $entity_types IS NULL OR size($entity_types) = 0
 
 // 3. Entity-to-entity connections through schema relationship types.
 // Schema relationships only connect entity nodes; exclude lexical labels so
-// neighbors are real graph entities.
-OPTIONAL MATCH (e)-[:{relationship_alternation}1..{safe_hops}]-(neighbor)
+// neighbors are real graph entities. The '*' marks the variable-length
+// relationship pattern (1..safe_hops hops) — Cypher requires it.
+OPTIONAL MATCH (e)-[:{relationship_alternation}*1..{safe_hops}]-(neighbor)
 WHERE neighbor <> e
   AND NOT neighbor:Document
   AND NOT neighbor:Chunk
@@ -202,14 +207,28 @@ async def search(
         On failure:
             {
                 "status": "error",
+                "error_type": "invalid_request" | "configuration" | "infrastructure",
                 "results": [],
                 "total_count": 0,
                 "error": str,
+                "filters": {...},
             }
     """
+    # Resolve the schema first so the error payload can echo the requested
+    # filters (helps agents self-correct on invalid requests).
+    filters: dict[str, Any] = {
+        "query_text": query,
+        "datasource_id": datasource_id,
+        "entity_types": entity_types,
+        "max_hops": max_hops,
+        "top_k": top_k,
+        "limit": limit,
+    }
+
     try:
         # Resolve the schema for this data source (default when absent)
         schema = resolve_schema(datasource_id)
+        filters["datasource_id"] = schema["id"]
 
         # Validate entity-type filters against the schema vocabulary
         validated_entity_types = validate_entity_types(entity_types, schema) or None
@@ -267,13 +286,45 @@ async def search(
             },
         }
 
+    except ConfigurationError as exc:
+        # Misconfiguration (missing env vars, bad provider setup): the caller
+        # cannot fix this by changing the request.
+        logger.exception(
+            "Search failed due to configuration error (datasource_id=%s)",
+            datasource_id,
+        )
+        return _error_response("configuration", exc, filters)
+    except ValueError as exc:
+        # Invalid request: unknown datasource_id, unknown entity type,
+        # invalid schema vocabulary. The error message names what is wrong.
+        logger.warning(
+            "Search rejected invalid request (datasource_id=%s, entity_types=%s): %s",
+            datasource_id,
+            entity_types,
+            exc,
+        )
+        return _error_response("invalid_request", exc, filters)
     except Exception as exc:
-        return {
-            "status": "error",
-            "results": [],
-            "total_count": 0,
-            "error": str(exc),
-        }
+        # Infrastructure failure (Neo4j down, embedder failure, ...).
+        logger.exception(
+            "Search failed against infrastructure (datasource_id=%s)",
+            datasource_id,
+        )
+        return _error_response("infrastructure", exc, filters)
+
+
+def _error_response(
+    error_type: str, exc: BaseException, filters: dict[str, Any]
+) -> dict[str, Any]:
+    """Build a structured error payload echoing the requested filters."""
+    return {
+        "status": "error",
+        "error_type": error_type,
+        "results": [],
+        "total_count": 0,
+        "error": str(exc),
+        "filters": filters,
+    }
 
 
 # Register the tool if the MCP server is available

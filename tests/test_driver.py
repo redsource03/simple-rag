@@ -10,6 +10,7 @@ Covers:
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph import driver
 
@@ -96,17 +97,45 @@ class TestGetDriver:
 # ---------------------------------------------------------------------------
 
 
-def _make_mock_driver(existing_index_names: list[str] | None = None) -> tuple[MagicMock, MagicMock]:
+def _make_index_record(name: str, *, similarity: str, dimensions: int) -> MagicMock:
+    """Create a mock SHOW INDEXES record with cosine/cosine-drift options."""
+    record = MagicMock()
+    record.get.side_effect = lambda key, default=None: {
+        "name": name,
+        "options": {
+            "similarityFunction": similarity,
+            "dimensions": dimensions,
+            "vectorIndexType": "VECTOR",
+        },
+    }.get(key, default)
+    return record
+
+
+def _make_mock_driver(
+    existing_index_names: list[str] | None = None,
+    *,
+    similarity: str = "cosine",
+    dimensions: int | None = None,
+) -> tuple[MagicMock, MagicMock]:
     """Create a mock driver whose SHOW INDEXES returns *existing_index_names*.
+
+    Existing index records report the given similarity function and
+    dimensions (defaulting to a matching definition: cosine, 2560).
 
     Returns:
         (mock_driver, mock_session) — the session mock records all run() calls.
     """
     existing_index_names = existing_index_names or []
+    resolved_dimensions = dimensions if dimensions is not None else 2560
     mock_driver = MagicMock()
     mock_session = MagicMock()
-    # SHOW INDEXES results are only inspected for truthiness
-    mock_session.run.return_value = [MagicMock(name=n) for n in existing_index_names]
+    # SHOW INDEXES results are inspected via record.get("options")
+    mock_session.run.return_value = [
+        _make_index_record(
+            n, similarity=similarity, dimensions=resolved_dimensions
+        )
+        for n in existing_index_names
+    ]
     mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
     mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
     return mock_driver, mock_session
@@ -142,11 +171,29 @@ class TestEnsureVectorIndex:
             for call in MockCreateIndex.call_args_list:
                 assert call.kwargs["similarity_fn"] == "cosine"
 
-    def test_ensure_vector_index_drops_and_recreates_existing_indexes(self) -> None:
-        """An existing index is dropped, then recreated (stored vectors
-        re-indexed as-is — no re-embedding, no re-ingest)."""
+    def test_ensure_vector_index_leaves_matching_indexes_untouched(self) -> None:
+        """An existing cosine index with matching dimensions is NOT dropped."""
         mock_driver, mock_session = _make_mock_driver(
             existing_index_names=["chunk_index", "entity_index"]
+        )
+
+        with patch.object(driver, "create_vector_index") as MockCreateIndex:
+            driver._ensure_vector_index(mock_driver)
+
+        run_queries = [c.args[0] for c in mock_session.run.call_args_list]
+        assert not any(q.startswith("DROP INDEX") for q in run_queries)
+
+        # Still (re)asserted via create_vector_index — it is idempotent when
+        # the index definition already matches (no DROP issued beforehand).
+        assert MockCreateIndex.call_count == 2
+
+    def test_ensure_vector_index_drops_and_recreates_drifted_indexes(self) -> None:
+        """An existing index whose definition differs (e.g. Euclidean before
+        an upgrade) is dropped, then recreated so stored vectors are
+        re-indexed as-is — no re-embedding, no re-ingest."""
+        mock_driver, mock_session = _make_mock_driver(
+            existing_index_names=["chunk_index", "entity_index"],
+            similarity="euclidean",
         )
 
         with patch.object(driver, "create_vector_index") as MockCreateIndex:
@@ -173,16 +220,33 @@ class TestEnsureVectorIndex:
         assert not any(q.startswith("DROP INDEX") for q in run_queries)
         assert MockCreateIndex.call_count == 2
 
-    def test_ensure_vector_index_handles_exception(self) -> None:
-        """Exceptions during index creation don't crash the app."""
+    def test_ensure_vector_index_raises_when_index_creation_fails(self) -> None:
+        """Index creation failures surface loudly: search depends on the
+        vector indexes, so silently proceeding would produce unsearchable
+        ingested chunks."""
         mock_driver = MagicMock()
         mock_session = MagicMock()
         mock_session.run.side_effect = Exception("connection lost")
         mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
         mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
 
-        # Should not raise — logs warning instead
-        driver._ensure_vector_index(mock_driver)
+        with pytest.raises(RuntimeError, match="Vector index creation failed"):
+            driver._ensure_vector_index(mock_driver)
+
+    def test_ensure_vector_index_drops_when_dimensions_drift(self) -> None:
+        """A cosine index created with the wrong dimensions is recreated."""
+        mock_driver, mock_session = _make_mock_driver(
+            existing_index_names=["chunk_index", "entity_index"],
+            dimensions=768,
+        )
+
+        with patch.object(driver, "create_vector_index") as MockCreateIndex:
+            driver._ensure_vector_index(mock_driver)
+
+        run_queries = [c.args[0] for c in mock_session.run.call_args_list]
+        drop_queries = [q for q in run_queries if q.startswith("DROP INDEX")]
+        assert len(drop_queries) == 2
+        assert MockCreateIndex.call_count == 2
 
     def test_ensure_vector_index_uses_provider_config_dimensions(self) -> None:
         """Uses embedding_dimension from ProviderConfig."""

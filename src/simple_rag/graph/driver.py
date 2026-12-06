@@ -71,23 +71,44 @@ def _get_driver() -> Driver:
     return _driver
 
 
+def _index_matches_definition(record: neo4j.Record, dimensions: int) -> bool:
+    """Check whether an existing index record matches the target definition.
+
+    Args:
+        record: A row from ``SHOW INDEXES``.
+        dimensions: The required embedding dimensions.
+
+    Returns:
+        True when the index already uses cosine similarity and the required
+        dimensions, so it need not be recreated.
+    """
+    options = record.get("options") or {}
+    similarity = str(options.get("similarityFunction", "")).lower()
+    index_dimensions = options.get("dimensions") or options.get("vectorIndexType")
+    try:
+        dims_match = int(str(index_dimensions)) == dimensions
+    except (TypeError, ValueError):
+        dims_match = False
+    return similarity == _SIMILARITY_FN and dims_match
+
+
 def _ensure_vector_index(driver: Driver) -> None:
-    """Create vector indexes for chunks and entities if they don't exist.
+    """Create vector indexes for chunks and entities, recreating on drift.
 
     Creates:
         - ``chunk_index``: for Chunk nodes with embedding property
         - ``entity_index``: for Entity nodes with embedding property
 
-    Both indexes use cosine similarity. If an index already exists it is
-    dropped and recreated, so stored vectors are re-indexed as-is (no
-    re-embedding, no re-ingest).
+    Both indexes use cosine similarity. If an index already exists and its
+    options match the target definition (cosine + configured dimensions), it
+    is left untouched. If it exists but differs (e.g. created with Euclidean
+    before an upgrade), it is dropped and recreated so stored vectors are
+    re-indexed as-is — no re-embedding, no re-ingest.
 
-    Args:
-        driver: The Neo4j driver instance.
-
-    Notes:
-        Uses ``SHOW INDEXES`` to check existence (works across Neo4j 4.x/5.x).
-        Exceptions are silently caught — index creation is best-effort.
+    Raises:
+        RuntimeError: If index creation or recreation fails. Search depends
+            on these indexes; proceeding without them would silently produce
+            unsearchable ingested chunks, so failures must surface.
     """
     neo4j_config = Neo4jConfig.from_env()
     provider_config = ProviderConfig.from_env()
@@ -101,14 +122,20 @@ def _ensure_vector_index(driver: Driver) -> None:
     try:
         with driver.session(database=neo4j_config.database) as session:
             for index_name, label in indexes_to_create:
-                # Check if index already exists
+                # Check if index already exists and whether it matches the
+                # target definition (cosine similarity + configured dimensions)
                 result = session.run(
                     "SHOW INDEXES WHERE name = $index_name",
                     index_name=index_name,
                 )
                 existing_indexes = list(result)
 
-                if existing_indexes:
+                needs_recreation = bool(existing_indexes) and not any(
+                    _index_matches_definition(record, provider_config.embedding_dimension)
+                    for record in existing_indexes
+                )
+
+                if needs_recreation:
                     # Drop and recreate so existing stored vectors are
                     # re-indexed with the current index definition (cosine).
                     # Index names are internal constants (never user input),
@@ -124,9 +151,16 @@ def _ensure_vector_index(driver: Driver) -> None:
                     dimensions=provider_config.embedding_dimension,
                     similarity_fn=_SIMILARITY_FN,
                 )
-    except Exception:
-        # Index creation is best-effort; don't block pipeline creation
-        logger.exception("Vector index creation failed (best-effort)")
+    except Exception as exc:
+        # Fail loudly: without the vector indexes every search returns
+        # nothing useful, and a partially failed recreation would leave the
+        # index missing until the next ingestion.
+        logger.exception("Vector index creation failed")
+        raise RuntimeError(
+            f"Vector index creation failed: {exc}. "
+            "Search requires the vector indexes; fix the Neo4j connection or "
+            "the EMBEDDING_DIMENSION configuration and retry."
+        ) from exc
 
 
 # Counting query: each count runs over an independent pattern in its own

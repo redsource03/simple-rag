@@ -425,6 +425,22 @@ class TestRetrievalQueryTemplate:
         assert "DEPENDS_ON|CONTAINS" in query
         assert "1..2" in query
 
+    def test_build_query_uses_variable_length_relationship_pattern(self) -> None:
+        """The alternation is a variable-length pattern — Cypher requires the
+        '*' before the hop range; without it every search fails with a
+        CypherSyntaxError against a live Neo4j."""
+        from simple_rag.tools.search import build_retrieval_query
+
+        schema = {
+            "id": "test",
+            "node_types": ["Concept"],
+            "relationship_types": ["RELATES_TO", "PART_OF"],
+            "patterns": [],
+            "description": "test",
+        }
+        query = build_retrieval_query(schema, 2)
+        assert "[:RELATES_TO|PART_OF*1..2]" in query
+
     def test_build_query_rejects_invalid_relationship_type(self) -> None:
         """A non-identifier relationship type is rejected (injection guard)."""
         from simple_rag.tools.search import build_retrieval_query

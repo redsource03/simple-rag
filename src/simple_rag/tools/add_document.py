@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from fastmcp import FastMCP
 
+from simple_rag.config import ConfigurationError
 from simple_rag.graph.driver import count_graph_elements
 from simple_rag.graph.pipeline import _get_kg_pipeline
 
@@ -97,9 +98,12 @@ async def add_document(
 
         after = count_graph_elements()
 
-        chunks_ingested = after.chunks - before.chunks
-        nodes_created = after.nodes - before.nodes
-        relationships_created = after.relationships - before.relationships
+        # Net changes; entity resolution can MERGE nodes across runs and
+        # concurrent ingestion can interleave the before/after snapshots, so
+        # clamp to zero — a negative "created" count is user-facing nonsense.
+        chunks_ingested = max(0, after.chunks - before.chunks)
+        nodes_created = max(0, after.nodes - before.nodes)
+        relationships_created = max(0, after.relationships - before.relationships)
         chunks_dropped = dropped_counter.dropped_chunks
 
         logger.info(
@@ -127,10 +131,33 @@ async def add_document(
             ),
         }
 
-    except Exception as exc:
-        # Any error (invalid datasource_id, Neo4j connection, LLM failure, etc.)
+    except ConfigurationError as exc:
+        # Misconfiguration (missing env vars, bad provider setup): the caller
+        # cannot fix this by changing the request.
+        logger.exception("Ingestion failed due to configuration error for '%s'", title)
         return {
             "status": "error",
+            "error_type": "configuration",
+            "title": title,
+            "error": str(exc),
+        }
+    except ValueError as exc:
+        # Invalid request: unknown datasource_id or malformed input.
+        logger.warning("Ingestion rejected invalid request for '%s': %s", title, exc)
+        return {
+            "status": "error",
+            "error_type": "invalid_request",
+            "title": title,
+            "error": str(exc),
+        }
+    except Exception as exc:
+        # Infrastructure failure (Neo4j down, LLM/embedder failure, index
+        # creation failure, ...). Log with stack trace; a partial pipeline
+        # run may have committed some chunks before failing.
+        logger.exception("Ingestion failed against infrastructure for '%s'", title)
+        return {
+            "status": "error",
+            "error_type": "infrastructure",
             "title": title,
             "error": str(exc),
         }
