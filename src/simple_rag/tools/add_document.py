@@ -141,32 +141,27 @@ async def add_document(
         # Misconfiguration (missing env vars, bad provider setup): the caller
         # cannot fix this by changing the request.
         logger.exception("Ingestion failed due to configuration error for '%s'", title)
-        return {
-            "status": "error",
-            "error_type": "configuration",
-            "title": title,
-            "error": str(exc),
-        }
+        return _error_response("configuration", title, exc)
     except ValueError as exc:
         # Invalid request: unknown datasource_id or malformed input.
         logger.warning("Ingestion rejected invalid request for '%s': %s", title, exc)
-        return {
-            "status": "error",
-            "error_type": "invalid_request",
-            "title": title,
-            "error": str(exc),
-        }
+        return _error_response("invalid_request", title, exc)
     except Exception as exc:
         # Infrastructure failure (Neo4j down, LLM/embedder failure, index
         # creation failure, ...). Log with stack trace; a partial pipeline
         # run may have committed some chunks before failing.
         logger.exception("Ingestion failed against infrastructure for '%s'", title)
-        return {
-            "status": "error",
-            "error_type": "infrastructure",
-            "title": title,
-            "error": str(exc),
-        }
+        return _error_response("infrastructure", title, exc)
+
+
+def _error_response(error_type: str, title: str, exc: BaseException) -> dict[str, Any]:
+    """Build the structured error payload for a failed ingestion."""
+    return {
+        "status": "error",
+        "error_type": error_type,
+        "title": title,
+        "error": str(exc),
+    }
 
 
 # Register the tool if the MCP server is available
