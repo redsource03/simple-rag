@@ -30,7 +30,7 @@ from neo4j import Record
 from neo4j_graphrag.retrievers import VectorCypherRetriever
 from neo4j_graphrag.types import RetrieverResultItem
 
-from simple_rag.config import ConfigurationError
+from simple_rag.config import ConfigurationError, Neo4jConfig
 from simple_rag.graph.driver import _get_driver, chunk_index_name, ensure_vector_indexes
 from simple_rag.llm.factory import _get_embedder
 from simple_rag.schema_loader import resolve_schema, validate_entity_types
@@ -114,6 +114,18 @@ _MIN_HOPS = 1
 def _clamp_hops(max_hops: int) -> int:
     """Clamp max_hops to [1, 4] to prevent runaway traversals."""
     return max(_MIN_HOPS, min(int(max_hops), _MAX_HOPS))
+
+
+def _clamp_limit(limit: int, top_k: int) -> int:
+    """Clamp limit to [1, top_k] — the candidate pool size.
+
+    The retrieval query's trailing ``LIMIT $limit`` runs *after* the base
+    vector query's ``LIMIT $top_k``, so limit can only ever truncate within
+    the top_k candidate pool: a limit above top_k is dead weight, and limit
+    below 1 would return an empty result set as a "success" (hunt-bugs
+    review: dead weight at defaults, unvalidated).
+    """
+    return max(1, min(int(limit), int(top_k)))
 
 
 def _escape_cypher_label(label: str) -> str:
@@ -213,7 +225,10 @@ async def search(
             when absent).
         max_hops: Number of relationship hops to traverse (default: 2, clamped to [1, 4]).
         top_k: Number of initial text chunks to retrieve via vector similarity (default: 5).
-        limit: Maximum number of result records to return (default: 20).
+        limit: Maximum number of result records to return, clamped to
+            [1, top_k]: the trailing LIMIT caps the returned rows *within*
+            the top_k candidate pool, so it can never return more than
+            top_k results (default: 20, effectively top_k).
         entity_types: Optional list of entity types to filter by. Must be
             node types of the selected schema; an unknown type raises an
             error naming the valid types.
@@ -265,21 +280,29 @@ async def search(
         # the search fail against a missing index.
         ensure_vector_indexes()
 
-        # Clamp max_hops to prevent runaway traversals
+        # Clamp max_hops to prevent runaway traversals, and limit to the
+        # top_k candidate pool (a limit above top_k can never truncate
+        # anything; below 1 would silently return nothing).
         safe_hops = _clamp_hops(max_hops)
+        safe_limit = _clamp_limit(limit, top_k)
 
         # Build the canonical retrieval query for this schema's vocabulary
         retrieval_query = build_retrieval_query(schema, safe_hops, resolved_datasource_id)
 
         # Create the retriever over this data source's own chunk index:
         # per-datasource isolation at the index level (spec review: one
-        # global chunk_index let searches cross data sources).
+        # global chunk_index let searches cross data sources). The
+        # retriever's queries run on the configured database — without
+        # neo4j_database it would default to the server's database while
+        # ingestion and index management use NEO4J_DATABASE (hunt-bugs:
+        # silent split-brain).
         retriever = VectorCypherRetriever(
             driver,
             chunk_index_name(resolved_datasource_id),
             retrieval_query,
             embedder,
             result_formatter=format_search_result,
+            neo4j_database=Neo4jConfig.from_env().database,
         )
 
         # Execute the search. $datasource_id scopes the query to chunks
@@ -290,7 +313,7 @@ async def search(
             query_params={
                 "entity_types": validated_entity_types,
                 "datasource_id": resolved_datasource_id,
-                "limit": limit,
+                "limit": safe_limit,
             },
         )
 
@@ -314,7 +337,7 @@ async def search(
                 "entity_types": validated_entity_types,
                 "max_hops": safe_hops,
                 "top_k": top_k,
-                "limit": limit,
+                "limit": safe_limit,
             },
         }
 

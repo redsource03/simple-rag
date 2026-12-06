@@ -15,12 +15,23 @@ issue #14). This test pins both sides of the contract:
 1. The query text references the relationships and labels the pipeline writes
    (verified against the installed neo4j-graphrag source constants).
 2. The formatter consumes the record fields the query's RETURN clause produces.
+3. The configured database (NEO4J_DATABASE) flows into every library entry
+   point — writes, retriever queries, and index creation — so ingestion and
+   search can never split across databases (hunt-bugs review).
 
 A library upgrade that changes the written shape should fail this test
 instead of silently nulling every enrichment field.
 """
 
+import inspect
+from contextlib import ExitStack
+from unittest.mock import MagicMock, patch
+
 import neo4j_graphrag.components.types as lib_types
+from neo4j_graphrag.components.entity_relation_extractor import LLMEntityRelationExtractor
+from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
+from neo4j_graphrag.indexes import create_vector_index
+from neo4j_graphrag.retrievers import VectorCypherRetriever
 from simple_rag import schema_loader
 from simple_rag.tools import search as search_module
 
@@ -205,3 +216,123 @@ class TestSchemaVocabularyContract:
         query = search_module.build_retrieval_query(schema, 3, datasource_id="brand-new-domain")
         assert "CONTAINS" in query
         assert "1..3" in query
+
+
+# ---------------------------------------------------------------------------
+# Database contract: NEO4J_DATABASE flows into every library entry point
+# ---------------------------------------------------------------------------
+
+
+class TestDatabaseFlowsThrough:
+    """The configured database reaches writes, retriever queries, and index
+    creation — never the server default.
+
+    Without this, a deployment setting NEO4J_DATABASE to a non-default
+    database gets a silent split-brain: writes land in the configured
+    database while the retriever's vector query runs against the server
+    default, returning zero results with no error (hunt-bugs review: Major).
+    """
+
+    def test_library_entry_points_accept_neo4j_database(self) -> None:
+        """The installed library actually supports the database parameter.
+
+        If a library upgrade drops the parameter, the call sites below would
+        raise TypeError only at runtime; this pins the capability at import.
+        """
+        assert "neo4j_database" in inspect.signature(SimpleKGPipeline.__init__).parameters
+        assert "neo4j_database" in inspect.signature(VectorCypherRetriever.__init__).parameters
+        assert "neo4j_database" in inspect.signature(create_vector_index).parameters
+
+    def test_ingestion_pipeline_receives_configured_database(self) -> None:
+        """_get_kg_pipeline passes NEO4J_DATABASE into SimpleKGPipeline."""
+        from simple_rag.graph import pipeline as pipeline_module
+
+        inner = MagicMock()
+        inner.llm = MagicMock()
+        inner.prompt_template = MagicMock()
+        inner.create_lexical_graph = True
+        inner.on_error = MagicMock()
+        inner.max_concurrency = 5
+        inner.use_structured_output = False
+        # The pipeline factory type-checks the inner extractor; give the mock
+        # the real class's identity without constructing one.
+        inner.__class__ = LLMEntityRelationExtractor
+        mock_pipeline = MagicMock()
+        mock_inner = MagicMock()
+        mock_inner.get_node_by_name.return_value.component = inner
+        mock_pipeline.runner.pipeline = mock_inner
+
+        with patch.object(pipeline_module, "build_pipeline_config"), \
+             patch.object(pipeline_module, "_get_llm"), \
+             patch.object(pipeline_module, "_get_embedder"), \
+             patch.object(pipeline_module, "_get_driver"), \
+             patch.object(pipeline_module, "ensure_vector_indexes"), \
+             patch.object(pipeline_module, "Neo4jConfig") as mock_config, \
+             patch.object(pipeline_module, "SimpleKGPipeline") as mock_simple_kg, \
+             patch.object(pipeline_module, "DatasourceStampSplitter"), \
+             patch.object(pipeline_module, "_install_counting_extractor"):
+            mock_config.from_env.return_value = MagicMock(database="configured-db")
+            mock_simple_kg.return_value = mock_pipeline
+
+            pipeline_module._get_kg_pipeline("default")
+
+        assert mock_simple_kg.call_args.kwargs["neo4j_database"] == "configured-db"
+
+    def test_retriever_receives_configured_database(self) -> None:
+        """The search retriever queries the configured database, not the
+        server default."""
+        import asyncio
+
+        from simple_rag.config import Neo4jConfig
+
+        mock_response = MagicMock()
+        mock_response.items = []
+        mock_retriever = MagicMock()
+        mock_retriever.search.return_value = mock_response
+        class_mock = MagicMock()
+        class_mock.return_value = mock_retriever
+
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch("simple_rag.tools.search._get_driver", return_value=MagicMock())
+            )
+            stack.enter_context(
+                patch("simple_rag.tools.search._get_embedder", return_value=MagicMock())
+            )
+            stack.enter_context(patch("simple_rag.tools.search.ensure_vector_indexes"))
+            stack.enter_context(
+                patch("simple_rag.tools.search.VectorCypherRetriever", class_mock)
+            )
+            stack.enter_context(
+                patch.object(
+                    Neo4jConfig,
+                    "from_env",
+                    return_value=MagicMock(database="configured-db"),
+                )
+            )
+            asyncio.run(search_module.search(query="test query"))
+
+        assert class_mock.call_args.kwargs["neo4j_database"] == "configured-db"
+
+    def test_vector_index_creation_receives_configured_database(self) -> None:
+        """_ensure_vector_index creates indexes on the configured database,
+        matching the SHOW INDEXES check it runs on the same session."""
+        from simple_rag.graph import driver as driver_module
+
+        mock_driver = MagicMock()
+        mock_session = MagicMock()
+        # No existing indexes: creation path only.
+        mock_session.run.return_value = []
+        mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
+        mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
+
+        with patch.object(driver_module, "Neo4jConfig") as mock_neo4j_config, \
+             patch.object(driver_module, "ProviderConfig") as mock_provider_config, \
+             patch.object(driver_module, "create_vector_index") as mock_create_index:
+            mock_neo4j_config.from_env.return_value = MagicMock(database="configured-db")
+            mock_provider_config.from_env.return_value = MagicMock(embedding_dimension=2560)
+            driver_module._ensure_vector_index(mock_driver)
+
+        assert mock_create_index.call_count >= 1
+        for call in mock_create_index.call_args_list:
+            assert call.kwargs["neo4j_database"] == "configured-db"

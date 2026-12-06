@@ -184,6 +184,11 @@ def _ensure_vector_index(driver: Driver) -> None:
                     embedding_property=embedding_property,
                     dimensions=provider_config.embedding_dimension,
                     similarity_fn=_SIMILARITY_FN,
+                    # The SHOW INDEXES check above runs on the configured
+                    # database; the index must be created there too, or the
+                    # drift check and the index can land in different
+                    # databases (hunt-bugs: silent split-brain).
+                    neo4j_database=neo4j_config.database,
                 )
     except Exception as exc:
         # Fail loudly: without the vector indexes every search returns

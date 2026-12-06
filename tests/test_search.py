@@ -313,7 +313,8 @@ class TestSearchSuccess:
         assert call_kwargs["top_k"] == 10
 
     def test_search_with_limit(self) -> None:
-        """limit is passed to the retriever."""
+        """limit is clamped to the top_k candidate pool before it reaches
+        the retriever (limit=50 with default top_k=5 -> 5)."""
         from simple_rag.tools.search import search
 
         mock_response = _make_mock_search_response([])
@@ -324,10 +325,58 @@ class TestSearchSuccess:
             asyncio.run(search(query="test", limit=50))
 
         call_kwargs = mock_retriever.search.call_args.kwargs
-        assert call_kwargs["query_params"]["limit"] == 50
+        assert call_kwargs["query_params"]["limit"] == 5
+
+    def test_limit_below_top_k_passes_through(self) -> None:
+        """A limit under top_k truncates within the candidate pool."""
+        from simple_rag.tools.search import search
+
+        mock_response = _make_mock_search_response([])
+        mock_retriever = MagicMock()
+        mock_retriever.search = MagicMock(return_value=mock_response)
+
+        with _patched_search_deps(mock_retriever):
+            asyncio.run(search(query="test", top_k=10, limit=3))
+
+        call_kwargs = mock_retriever.search.call_args.kwargs
+        assert call_kwargs["query_params"]["limit"] == 3
+
+    def test_limit_zero_clamped_to_one(self) -> None:
+        """limit=0 no longer returns an empty result set as a 'success'."""
+        from simple_rag.tools.search import search
+
+        mock_response = _make_mock_search_response([])
+        mock_retriever = MagicMock()
+        mock_retriever.search = MagicMock(return_value=mock_response)
+
+        with _patched_search_deps(mock_retriever):
+            result = asyncio.run(search(query="test", limit=0))
+
+        assert result["status"] == "success"
+        call_kwargs = mock_retriever.search.call_args.kwargs
+        assert call_kwargs["query_params"]["limit"] == 1
+
+    def test_negative_limit_clamped_to_one(self) -> None:
+        """A negative limit is clamped to 1, not sent as an opaque server error."""
+        from simple_rag.tools.search import search
+
+        mock_response = _make_mock_search_response([])
+        mock_retriever = MagicMock()
+        mock_retriever.search = MagicMock(return_value=mock_response)
+
+        with _patched_search_deps(mock_retriever):
+            result = asyncio.run(search(query="test", limit=-3))
+
+        assert result["status"] == "success"
+        call_kwargs = mock_retriever.search.call_args.kwargs
+        assert call_kwargs["query_params"]["limit"] == 1
 
     def test_search_filters_in_response(self) -> None:
-        """Response includes filters dict with applied parameters."""
+        """Response includes filters dict with applied parameters.
+
+        The echoed limit is the clamped one (limit=30 with default top_k=5
+        is capped to the 5-row candidate pool).
+        """
         from simple_rag.tools.search import search
 
         mock_response = _make_mock_search_response([])
@@ -340,7 +389,7 @@ class TestSearchSuccess:
         assert result["filters"]["query_text"] == "test q"
         assert result["filters"]["max_hops"] == 3
         assert result["filters"]["top_k"] == 7
-        assert result["filters"]["limit"] == 30
+        assert result["filters"]["limit"] == 7
 
 
 # ---------------------------------------------------------------------------

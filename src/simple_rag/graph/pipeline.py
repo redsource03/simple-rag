@@ -13,7 +13,7 @@ from neo4j_graphrag.components.text_splitters.fixed_size_splitter import FixedSi
 from neo4j_graphrag.components.types import TextChunk
 from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
 
-from simple_rag.config import ConfigurationError
+from simple_rag.config import ConfigurationError, Neo4jConfig
 from simple_rag.graph.counting_extractor import CountingEntityRelationExtractor, DroppedChunkCounter
 from simple_rag.graph.driver import _get_driver, ensure_vector_indexes
 from simple_rag.llm.factory import _get_embedder, _get_llm
@@ -130,6 +130,13 @@ def _get_kg_pipeline(
     llm = _get_llm()
     embedder = _get_embedder()
 
+    # The driver singleton and the library's writer must agree on the
+    # database: without neo4j_database the pipeline writes to the server
+    # default while every driver session (metrics, index checks) reads the
+    # configured one — a silent split-brain (hunt-bugs: NEO4J_DATABASE
+    # ignored by the ingestion pipeline).
+    neo4j_config = Neo4jConfig.from_env()
+
     # Ensure vector indexes exist for every datasource (an index drifted at
     # upgrade time is recreated before the next ingestion, whatever
     # datasource that is).
@@ -151,6 +158,7 @@ def _get_kg_pipeline(
         ),
         on_error="IGNORE",
         from_file=False,
+        neo4j_database=neo4j_config.database,
     )
 
     # Swap the extractor for a counting wrapper so dropped chunks are visible.
