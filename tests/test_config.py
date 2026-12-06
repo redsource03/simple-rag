@@ -119,6 +119,27 @@ class TestProviderConfig:
         with pytest.raises(ConfigurationError):
             ProviderConfig()
 
+    def test_embedding_timeout_from_env(self, monkeypatch: "pytest.MonkeyPatch") -> None:
+        """EMBEDDING_TIMEOUT configures the embedder client timeout (spec
+        review: LLM_TIMEOUT was wired to the embedder — wrong path)."""
+        monkeypatch.setenv("EMBEDDING_TIMEOUT", "45")
+        config = ProviderConfig()
+        assert config.embedding_timeout == 45.0
+
+    def test_embedding_timeout_invalid_raises(self, monkeypatch: "pytest.MonkeyPatch") -> None:
+        monkeypatch.setenv("EMBEDDING_TIMEOUT", "not-a-number")
+        with pytest.raises(ConfigurationError):
+            ProviderConfig()
+
+    def test_embedding_timeout_default_none(
+        self, monkeypatch: "pytest.MonkeyPatch"
+    ) -> None:
+        """Unset EMBEDDING_TIMEOUT means no embedder client timeout."""
+        for var in ("EMBEDDING_TIMEOUT", "LLM_TIMEOUT"):
+            monkeypatch.delenv(var, raising=False)
+        config = ProviderConfig()
+        assert config.embedding_timeout is None
+
     def test_defaults_openai(self, monkeypatch: "pytest.MonkeyPatch") -> None:
         monkeypatch.setenv("LLM_PROVIDER", "openai")
         monkeypatch.setenv("LLM_MODEL", "gpt-4o")

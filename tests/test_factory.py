@@ -28,6 +28,7 @@ def _make_mock_provider(
     llm_base_url: str = "",
     embedding_base_url: str = "",
     embedding_model: str = "text-embedding-3-large",
+    embedding_timeout: float | None = None,
 ) -> MagicMock:
     """Create a mock ProviderConfig with realistic defaults.
 
@@ -47,6 +48,7 @@ def _make_mock_provider(
     mock.embedding_base_url = embedding_base_url
     mock.embedding_api_key = "test-key"
     mock.embedding_dimension = 1536
+    mock.embedding_timeout = embedding_timeout
     mock.ollama_max_concurrency = 1
     mock.ollama_num_ctx = 32768
     mock.ollama_num_keep_alive = "30m"
@@ -175,10 +177,29 @@ class TestGetEmbedder:
                 factory._get_embedder()
 
     def test_get_embedder_timeout_from_config(self) -> None:
-        """LLM_TIMEOUT is wired to the embedder client timeout."""
-        mock_provider = _make_mock_provider(embedding_provider="openai", llm_timeout=45.0)
+        """The embedder gets its own timeout knob: EMBEDDING_TIMEOUT is wired
+        to the embedder client (not LLM_TIMEOUT — spec review flagged the
+        cross-wired timeout)."""
+        mock_provider = _make_mock_provider(embedding_provider="openai", embedding_timeout=45.0)
         with patch.object(ProviderConfig, "from_env", return_value=mock_provider):
             with patch("simple_rag.llm.factory.OpenAIEmbeddings") as MockEmbeddings:
                 factory._get_embedder()
         call_kwargs = MockEmbeddings.call_args.kwargs
         assert call_kwargs["timeout"] == 45.0
+
+    def test_get_embedder_no_timeout_by_default(self) -> None:
+        """Unset EMBEDDING_TIMEOUT means no embedder client timeout."""
+        mock_provider = _make_mock_provider(embedding_provider="openai", embedding_timeout=None)
+        with patch.object(ProviderConfig, "from_env", return_value=mock_provider):
+            with patch("simple_rag.llm.factory.OpenAIEmbeddings") as MockEmbeddings:
+                factory._get_embedder()
+        call_kwargs = MockEmbeddings.call_args.kwargs
+        assert call_kwargs["timeout"] is None
+
+    def test_get_embedder_unknown_provider_error_is_shared_helper(self) -> None:
+        """The unknown-provider error shape is shared between the LLM and
+        embedding paths (single helper — spec review: duplicated raise)."""
+        mock_provider = _make_mock_provider(embedding_provider="bogus")
+        with patch.object(ProviderConfig, "from_env", return_value=mock_provider):
+            with pytest.raises(ConfigurationError, match="bogus"):
+                factory._get_embedder()

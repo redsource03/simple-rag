@@ -116,6 +116,12 @@ class ProviderConfig:
     embedding_base_url: str = field(default_factory=lambda: os.getenv("EMBEDDING_BASE_URL", ""))
     embedding_api_key: str = field(default_factory=lambda: os.getenv("EMBEDDING_API_KEY", ""))
     embedding_dimension: int = field(default_factory=lambda: int(os.getenv("EMBEDDING_DIMENSION", "2560")))
+    # Opt-in per-request ceiling in seconds for the embedding client. Unset
+    # (default) means no timeout. Distinct from LLM_TIMEOUT: an embedding
+    # timeout controlled by the LLM knob was flagged in spec review.
+    embedding_timeout: Optional[float] = field(
+        default_factory=lambda: _get_float_env("EMBEDDING_TIMEOUT")
+    )
 
     # --- Ollama-specific tuning ---
     ollama_max_concurrency: int = field(default_factory=lambda: int(os.getenv("OLLAMA_MAX_CONCURRENCY", "1")))

@@ -6,19 +6,61 @@ counting wrapper so dropped chunks stay visible as an ingestion metric
 (see ``counting_extractor``).
 """
 
+from collections.abc import Iterator
+
 from neo4j_graphrag.components.entity_relation_extractor import LLMEntityRelationExtractor
 from neo4j_graphrag.components.text_splitters.fixed_size_splitter import FixedSizeSplitter
+from neo4j_graphrag.components.types import TextChunk
 from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
 
 from simple_rag.config import ConfigurationError
 from simple_rag.graph.counting_extractor import CountingEntityRelationExtractor, DroppedChunkCounter
-from simple_rag.graph.driver import _ensure_vector_index, _get_driver
+from simple_rag.graph.driver import _get_driver, ensure_vector_indexes
 from simple_rag.llm.factory import _get_embedder, _get_llm
 from simple_rag.schema_loader import build_pipeline_config
 
 # Default text splitter configuration
 _DEFAULT_CHUNK_SIZE = 2800
 _DEFAULT_CHUNK_OVERLAP = 400
+
+
+class DatasourceStampSplitter(FixedSizeSplitter):
+    """FixedSizeSplitter that stamps every chunk with its datasource id.
+
+    ``SimpleKGPipeline.run_async`` accepts only ``text`` and
+    ``document_metadata``, so the per-datasource tag has to ride on the
+    chunks themselves: each chunk's metadata carries ``datasource_id``,
+    which the embedder preserves and ``lexical_graph.create_chunk_node``
+    copies onto the Chunk node's properties. That property is what the
+    retrieval query's ``WHERE node.datasource_id = $datasource_id`` guard
+    matches — without it a per-datasource chunk index cannot scope
+    searches (spec review: no per-datasource isolation).
+
+    The pipeline itself is built per datasource in ``_get_kg_pipeline``,
+    so one instance of this splitter serves exactly one datasource.
+    """
+
+    def __init__(
+        self,
+        datasource_id: str,
+        chunk_size: int = _DEFAULT_CHUNK_SIZE,
+        chunk_overlap: int = _DEFAULT_CHUNK_OVERLAP,
+    ) -> None:
+        super().__init__(
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            approximate=True,
+        )
+        self._datasource_id = datasource_id
+
+    def iter_chunks(self, text: str) -> Iterator[TextChunk]:
+        """Split into chunks, stamping each with ``datasource_id``."""
+        for chunk in super().iter_chunks(text):
+            chunk.metadata = {
+                **(chunk.metadata or {}),
+                "datasource_id": self._datasource_id,
+            }
+            yield chunk
 
 
 def _install_counting_extractor(pipeline: SimpleKGPipeline, counter: DroppedChunkCounter) -> None:
@@ -88,20 +130,24 @@ def _get_kg_pipeline(
     llm = _get_llm()
     embedder = _get_embedder()
 
-    # Ensure vector indexes exist
+    # Ensure vector indexes exist for every datasource (an index drifted at
+    # upgrade time is recreated before the next ingestion, whatever
+    # datasource that is).
     driver = _get_driver()
-    _ensure_vector_index(driver)
+    ensure_vector_indexes()
 
-    # Build the pipeline
+    # Build the pipeline. The splitter stamps each chunk with the
+    # datasource id so the Chunk node carries its datasource and searches
+    # over this datasource's chunk index can be scoped to it.
     pipeline = SimpleKGPipeline(
         llm=llm,
         driver=driver,
         embedder=embedder,
         schema=schema_config,
-        text_splitter=FixedSizeSplitter(
+        text_splitter=DatasourceStampSplitter(
+            datasource_id=datasource_id,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
-            approximate=True,
         ),
         on_error="IGNORE",
         from_file=False,

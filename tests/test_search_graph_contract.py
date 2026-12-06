@@ -52,7 +52,9 @@ class TestQueryTraversesWrittenShape:
 
     def setup_method(self) -> None:
         self.schema = schema_loader.resolve_schema("default")
-        self.query = search_module.build_retrieval_query(self.schema, 2)
+        self.query = search_module.build_retrieval_query(
+            self.schema, 2, datasource_id="default"
+        )
 
     def test_query_matches_chunk_to_document_direction(self) -> None:
         """Chunk -[:FROM_DOCUMENT]-> Document: the query matches (node)-[:FROM_DOCUMENT]->(doc)."""
@@ -74,8 +76,9 @@ class TestQueryTraversesWrittenShape:
 
     def test_query_returns_document_title(self) -> None:
         """Document title comes from doc.title (document_metadata is spread
-        onto the Document node properties by lexical_graph.create_document_node)."""
-        assert "doc.title AS document_title" in self.query
+        onto the Document node properties by lexical_graph.create_document_node),
+        coalesced so a chunk with no parent Document never reports null."""
+        assert "coalesce(doc.title, '') AS document_title" in self.query
 
     def test_query_filters_entity_types_against_labels(self) -> None:
         """Entity types are node labels, so the filter matches labels(e)."""
@@ -86,6 +89,47 @@ class TestQueryTraversesWrittenShape:
         """Content and score are returned for the result formatter."""
         assert "node.text AS chunk_text" in self.query
         assert "score" in self.query
+
+    def test_entity_type_filter_excludes_chunks_with_no_matching_entity(self) -> None:
+        """The filter actually filters: a chunk whose entities are all outside
+        the filter is dropped, not returned with stripped enrichment.
+
+        OPTIONAL MATCH + WHERE on the entity pattern keeps the chunk row when
+        the pattern fails to match, so the query enforces the filter again
+        after aggregation: a chunk only survives when at least one aggregated
+        entity's type is in $entity_types (spec review: 'the filter does not
+        filter').
+        """
+        assert "ent.type = t" in self.query
+        assert "size([t IN $entity_types" in self.query
+        assert "> 0)" in self.query
+
+    def test_query_scopes_to_datasource(self) -> None:
+        """Chunks carry their datasource in metadata, so the query filters on it.
+
+        Without this, a search against one data source returns chunks ingested
+        under another (spec review: 'no per-datasource isolation').
+        """
+        assert "node.datasource_id = $datasource_id" in self.query
+        assert "$datasource_id" in self.query
+
+    def test_document_title_never_null(self) -> None:
+        """Chunks ingested before the title metadata landed (or with no parent
+        Document) report an empty string, not null (spec review: 'no null
+        enrichment fields')."""
+        assert "coalesce(doc.title, '')" in self.query
+
+
+class TestBuildRetrievalQuerySignature:
+    """build_retrieval_query takes the resolved datasource for scoping."""
+
+    def test_build_query_requires_datasource_id(self) -> None:
+        """The datasource id is a required argument — scoping cannot be forgotten."""
+        import inspect
+
+        params = inspect.signature(search_module.build_retrieval_query).parameters
+        assert "datasource_id" in params
+        assert params["datasource_id"].default is inspect.Parameter.empty
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +162,7 @@ class TestFormatterConsumesQueryOutput:
     def test_query_return_aliases_match_formatter_keys(self) -> None:
         """The RETURN clause aliases exactly the keys the formatter reads."""
         query = search_module.build_retrieval_query(
-            schema_loader.resolve_schema("default"), 2
+            schema_loader.resolve_schema("default"), 2, datasource_id="default"
         )
         # RETURN chunk_text, document_title, entities, connections, score
         assert "AS chunk_text" in query
@@ -141,7 +185,9 @@ class TestSchemaVocabularyContract:
         schemas = schema_loader.list_schemas()
         assert len(schemas) >= 1
         for schema in schemas:
-            query = search_module.build_retrieval_query(schema, 2)
+            query = search_module.build_retrieval_query(
+                schema, 2, datasource_id=schema["id"]
+            )
             assert "FROM_DOCUMENT" in query
             assert "FROM_CHUNK" in query
             for rel_type in schema["relationship_types"]:
@@ -156,6 +202,6 @@ class TestSchemaVocabularyContract:
             "patterns": [["Widget", "CONTAINS", "Widget"]],
             "description": "Hypothetical new domain schema.",
         }
-        query = search_module.build_retrieval_query(schema, 3)
+        query = search_module.build_retrieval_query(schema, 3, datasource_id="brand-new-domain")
         assert "CONTAINS" in query
         assert "1..3" in query

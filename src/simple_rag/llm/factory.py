@@ -40,6 +40,14 @@ def _require_model(model: str, setting: str) -> str:
     return model
 
 
+def _unknown_provider_error(provider: str, kind: str) -> ConfigurationError:
+    """Build the unknown-provider error shared by the LLM and embedding paths."""
+    return ConfigurationError(
+        f"Unknown {kind} provider '{provider}'. "
+        f"Supported providers: 'openai', 'ollama'"
+    )
+
+
 def _get_llm() -> OpenAILLM:
     """Return the LLM instance based on ProviderConfig.llm_provider.
 
@@ -84,10 +92,7 @@ def _get_llm() -> OpenAILLM:
             api_key=provider_config.llm_api_key or _OLLAMA_DEFAULT_API_KEY,
         )
 
-    raise ConfigurationError(
-        f"Unknown LLM provider '{provider_config.llm_provider}'. "
-        f"Supported providers: 'openai', 'ollama'"
-    )
+    raise _unknown_provider_error(provider_config.llm_provider, "LLM")
 
 
 def _embedder_client_options(provider_config: ProviderConfig) -> dict[str, Any]:
@@ -105,10 +110,7 @@ def _embedder_client_options(provider_config: ProviderConfig) -> dict[str, Any]:
             "api_key": provider_config.embedding_api_key or _OLLAMA_DEFAULT_API_KEY,
         }
 
-    raise ConfigurationError(
-        f"Unknown embedding provider '{provider_config.embedding_provider}'. "
-        f"Supported providers: 'openai', 'ollama'"
-    )
+    raise _unknown_provider_error(provider_config.embedding_provider, "embedding")
 
 
 def _get_embedder() -> OpenAIEmbeddings:
@@ -125,6 +127,8 @@ def _get_embedder() -> OpenAIEmbeddings:
 
     return OpenAIEmbeddings(
         model=model_name,
-        timeout=provider_config.llm_timeout,
+        # EMBEDDING_TIMEOUT — not LLM_TIMEOUT: the embedding client has its
+        # own knob (spec review: the cross-wired timeout was flagged).
+        timeout=provider_config.embedding_timeout,
         **_embedder_client_options(provider_config),
     )

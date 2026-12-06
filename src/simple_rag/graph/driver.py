@@ -2,16 +2,24 @@
 
 Provides:
 - ``_get_driver()`` — singleton driver instance
-- ``_ensure_vector_index()`` — creates chunk_index and entity_index if missing
+- ``_ensure_vector_index()`` — creates the per-datasource chunk indexes
+  (chunk_index_<datasource>) and entity_index if missing
+- ``ensure_vector_indexes()`` — search-side index health check (the
+  singleton driver must have a healthy index set before a search runs, not
+  only at the next ingestion)
 - ``count_graph_elements()`` — node/relationship/Chunk counts for metrics
 
 The vector indexes use cosine similarity. On upgrade, an existing index is
 dropped and recreated so existing stored vectors are re-indexed as-is —
 no re-embedding, no re-ingest (the vectors themselves are untouched; only
-the index structure is rebuilt).
+the index structure is rebuilt). ``DROP INDEX`` is asynchronous server-side,
+so each drop is awaited with ``db.awaitIndex`` before recreating: an
+immediate ``CREATE ... IF NOT EXISTS`` could otherwise be silently skipped
+while the old index is still dropping, leaving the index missing.
 """
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Literal, Optional
 
@@ -20,6 +28,7 @@ from neo4j import Driver
 from neo4j_graphrag.indexes import create_vector_index
 
 from simple_rag.config import Neo4jConfig, ProviderConfig
+from simple_rag.schema_loader import list_schemas
 
 # Module-level alias so tests can patch it (``patch.object(driver, "GraphDatabase")``)
 GraphDatabase = neo4j.GraphDatabase
@@ -29,12 +38,27 @@ logger = logging.getLogger(__name__)
 # Global singleton
 _driver: Optional[Driver] = None
 
-# Default vector index names
-_CHUNK_INDEX = "chunk_index"
+# Vector index names. Chunks get one index *per datasource*
+# (``chunk_index_<datasource>``) so searches cannot cross data sources;
+# entities are global (one entity_index — entity resolution merges nodes
+# across data sources).
+_CHUNK_INDEX_PREFIX = "chunk_index"
 _ENTITY_INDEX = "entity_index"
 
 # Similarity function for all vector indexes (library expects this literal)
 _SIMILARITY_FN: Literal["euclidean", "cosine"] = "cosine"
+
+
+def chunk_index_name(datasource_id: str) -> str:
+    """Return the chunk index name for a datasource.
+
+    Index names are Cypher identifiers: the datasource id is sanitized to
+    word characters so a hostile id can never break the identifier (the
+    datasource id itself comes from trusted schema files, but the guard is
+    free).
+    """
+    sanitized = re.sub(r"\W", "_", datasource_id)
+    return f"{_CHUNK_INDEX_PREFIX}_{sanitized}"
 
 
 @dataclass(frozen=True)
@@ -96,14 +120,18 @@ def _ensure_vector_index(driver: Driver) -> None:
     """Create vector indexes for chunks and entities, recreating on drift.
 
     Creates:
-        - ``chunk_index``: for Chunk nodes with embedding property
+        - one chunk index per shipped datasource (``chunk_index_<id>``):
+          Chunk nodes are tagged with their datasource at ingestion, and a
+          search runs against its own datasource's index — no per-datasource
+          isolation leak through a shared global index (spec review)
         - ``entity_index``: for Entity nodes with embedding property
 
-    Both indexes use cosine similarity. If an index already exists and its
+    All indexes use cosine similarity. If an index already exists and its
     options match the target definition (cosine + configured dimensions), it
     is left untouched. If it exists but differs (e.g. created with Euclidean
-    before an upgrade), it is dropped and recreated so stored vectors are
-    re-indexed as-is — no re-embedding, no re-ingest.
+    before an upgrade), it is dropped, the drop is awaited, and it is
+    recreated so stored vectors are re-indexed as-is — no re-embedding, no
+    re-ingest.
 
     Raises:
         RuntimeError: If index creation or recreation fails. Search depends
@@ -113,9 +141,8 @@ def _ensure_vector_index(driver: Driver) -> None:
     neo4j_config = Neo4jConfig.from_env()
     provider_config = ProviderConfig.from_env()
 
-    indexes_to_create = [
-        (_CHUNK_INDEX, "Chunk"),
-        (_ENTITY_INDEX, "Entity"),
+    indexes_to_create = [(_ENTITY_INDEX, "Entity")] + [
+        (chunk_index_name(schema["id"]), "Chunk") for schema in list_schemas()
     ]
     embedding_property = "embedding"
 
@@ -141,7 +168,14 @@ def _ensure_vector_index(driver: Driver) -> None:
                     # Index names are internal constants (never user input),
                     # so direct interpolation here is safe.
                     session.run(f"DROP INDEX `{index_name}` IF EXISTS")
-                    logger.info("Dropped existing vector index '%s' for re-creation", index_name)
+                    # DROP INDEX is asynchronous server-side: wait for the
+                    # old index to finish dropping before recreating, or the
+                    # CREATE ... IF NOT EXISTS below can be silently skipped
+                    # while the old index still exists (spec review).
+                    session.run(f"CALL db.awaitIndex('{index_name}', 300)")
+                    logger.info(
+                        "Dropped existing vector index '%s' for re-creation", index_name
+                    )
 
                 create_vector_index(
                     driver,
@@ -161,6 +195,20 @@ def _ensure_vector_index(driver: Driver) -> None:
             "Search requires the vector indexes; fix the Neo4j connection or "
             "the EMBEDDING_DIMENSION configuration and retry."
         ) from exc
+
+
+def ensure_vector_indexes() -> None:
+    """Check index health for the singleton driver (search-side gate).
+
+    The index set must be healthy before a *search* runs, not only at the
+    next ingestion: a schema/dimension change shipped since the last
+    ingestion would otherwise leave searches running against a drifted or
+    missing index (spec review: recreation only ran via the ingestion path).
+
+    Raises:
+        RuntimeError: If index health cannot be established.
+    """
+    _ensure_vector_index(_get_driver())
 
 
 # Counting query: each count runs over an independent pattern in its own

@@ -6,11 +6,13 @@ Covers:
 - Schema resolution: default schema when datasource_id is absent
 - Entity-type validation against the schema vocabulary
 - Retrieval query is built from the schema's relationship-type vocabulary
+- Per-datasource chunk index selection and $datasource_id scoping
 - Custom result formatter: content + score + structured metadata
 - Error handling
 """
 
 import asyncio
+from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -30,15 +32,29 @@ def _make_mock_search_response(items: list[dict]) -> MagicMock:
 
 
 def _mock_search_deps(mock_retriever: MagicMock) -> list:
-    """Common patch context for search dependencies."""
+    """Common patch context for search dependencies.
+
+    The VectorCypherRetriever patch is also exposed as an attribute on the
+    caller's mock so tests can assert on constructor/search calls without
+    touching patch internals (``mock_retriever.class_patch``).
+    """
+    class_mock = MagicMock()
+    class_mock.return_value = mock_retriever
+    mock_retriever.class_mock = class_mock
     return [
         patch("simple_rag.tools.search._get_driver", return_value=MagicMock()),
         patch("simple_rag.tools.search._get_embedder", return_value=MagicMock()),
-        patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ),
+        patch("simple_rag.tools.search.ensure_vector_indexes"),
+        patch("simple_rag.tools.search.VectorCypherRetriever", class_mock),
     ]
+
+
+def _patched_search_deps(mock_retriever: MagicMock) -> ExitStack:
+    """Enter all search dependency patches at once (one ExitStack)."""
+    stack = ExitStack()
+    for ctx in _mock_search_deps(mock_retriever):
+        stack.enter_context(ctx)
+    return stack
 
 
 # ---------------------------------------------------------------------------
@@ -65,9 +81,7 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2]:
+        with _patched_search_deps(mock_retriever):
             result = asyncio.run(search(query="test query"))
 
         assert result["status"] == "success"
@@ -93,9 +107,7 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2]:
+        with _patched_search_deps(mock_retriever):
             result = asyncio.run(search(query="test"))
 
         item = result["results"][0]
@@ -113,9 +125,7 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2]:
+        with _patched_search_deps(mock_retriever):
             asyncio.run(search(query="my search query"))
 
         mock_retriever.search.assert_called_once()
@@ -130,9 +140,8 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2] as mock_class:
+        with _patched_search_deps(mock_retriever):
+            mock_class = mock_retriever.class_mock
             asyncio.run(search(query="test"))
 
         # retrieval_query is the 3rd positional arg to VectorCypherRetriever
@@ -148,9 +157,8 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2] as mock_class:
+        with _patched_search_deps(mock_retriever):
+            mock_class = mock_retriever.class_mock
             asyncio.run(search(query="test", max_hops=4))
 
         call_args = mock_class.call_args.args
@@ -165,9 +173,8 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2] as mock_class:
+        with _patched_search_deps(mock_retriever):
+            mock_class = mock_retriever.class_mock
             asyncio.run(search(query="test", max_hops=5))
 
         call_args = mock_class.call_args.args
@@ -183,9 +190,8 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2] as mock_class:
+        with _patched_search_deps(mock_retriever):
+            mock_class = mock_retriever.class_mock
             asyncio.run(search(query="test", max_hops=1))
 
         call_args = mock_class.call_args.args
@@ -200,9 +206,8 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2] as mock_class:
+        with _patched_search_deps(mock_retriever):
+            mock_class = mock_retriever.class_mock
             asyncio.run(search(query="test", max_hops=0))
 
         call_args = mock_class.call_args.args
@@ -217,9 +222,7 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2]:
+        with _patched_search_deps(mock_retriever):
             result = asyncio.run(search(query="test"))
 
         assert result["status"] == "success"
@@ -233,9 +236,8 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2] as mock_class:
+        with _patched_search_deps(mock_retriever):
+            mock_class = mock_retriever.class_mock
             result = asyncio.run(
                 search(query="test", datasource_id="tech-architecture")
             )
@@ -251,7 +253,7 @@ class TestSearchSuccess:
         from simple_rag.tools.search import build_retrieval_query
 
         schema = schema_loader.resolve_schema("default")
-        query = build_retrieval_query(schema, 2)
+        query = build_retrieval_query(schema, 2, datasource_id="default")
 
         # Chunk → Document (parent), Entity → Chunk (extraction), Entity ↔ Entity
         assert "FROM_DOCUMENT" in query
@@ -266,9 +268,7 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2]:
+        with _patched_search_deps(mock_retriever):
             result = asyncio.run(
                 search(
                     query="test",
@@ -287,9 +287,7 @@ class TestSearchSuccess:
 
         mock_retriever = MagicMock()
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2]:
+        with _patched_search_deps(mock_retriever):
             result = asyncio.run(
                 search(query="test", entity_types=["Person"])
             )
@@ -308,9 +306,7 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2]:
+        with _patched_search_deps(mock_retriever):
             asyncio.run(search(query="test", top_k=10))
 
         call_kwargs = mock_retriever.search.call_args.kwargs
@@ -324,9 +320,7 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2]:
+        with _patched_search_deps(mock_retriever):
             asyncio.run(search(query="test", limit=50))
 
         call_kwargs = mock_retriever.search.call_args.kwargs
@@ -340,15 +334,78 @@ class TestSearchSuccess:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2]:
+        with _patched_search_deps(mock_retriever):
             result = asyncio.run(search(query="test q", max_hops=3, top_k=7, limit=30))
 
         assert result["filters"]["query_text"] == "test q"
         assert result["filters"]["max_hops"] == 3
         assert result["filters"]["top_k"] == 7
         assert result["filters"]["limit"] == 30
+
+
+# ---------------------------------------------------------------------------
+# Per-datasource scoping (spec review: searches must not cross datasources)
+# ---------------------------------------------------------------------------
+
+
+class TestSearchDatasourceScoping:
+    def test_search_uses_per_datasource_chunk_index(self) -> None:
+        """Each datasource has its own chunk index — ingestion writes Chunk
+        nodes tagged with their datasource, and search queries that index."""
+        from simple_rag.tools.search import search
+
+        mock_retriever = MagicMock()
+        mock_retriever.search = MagicMock(
+            return_value=_make_mock_search_response([])
+        )
+
+        with _patched_search_deps(mock_retriever):
+            mock_class = mock_retriever.class_mock
+            asyncio.run(search(query="test", datasource_id="tech-architecture"))
+
+        # index_name is the 2nd positional arg to VectorCypherRetriever
+        index_name = mock_class.call_args.args[1]
+        assert index_name == "chunk_index_tech_architecture"
+
+    def test_search_default_datasource_uses_default_chunk_index(self) -> None:
+        """An absent datasource_id searches the default datasource's index."""
+        from simple_rag.tools.search import search
+
+        mock_retriever = MagicMock()
+        mock_retriever.search = MagicMock(
+            return_value=_make_mock_search_response([])
+        )
+
+        with _patched_search_deps(mock_retriever):
+            mock_class = mock_retriever.class_mock
+            asyncio.run(search(query="test"))
+
+        assert mock_class.call_args.args[1] == "chunk_index_default"
+
+    def test_search_passes_datasource_id_query_param(self) -> None:
+        """The resolved datasource id is bound as $datasource_id so the query
+        filters chunks to the selected data source."""
+        from simple_rag.tools.search import search
+
+        mock_retriever = MagicMock()
+        mock_retriever.search = MagicMock(
+            return_value=_make_mock_search_response([])
+        )
+
+        with _patched_search_deps(mock_retriever):
+            asyncio.run(search(query="test", datasource_id="research-paper"))
+
+        call_kwargs = mock_retriever.search.call_args.kwargs
+        assert call_kwargs["query_params"]["datasource_id"] == "research-paper"
+
+    def test_search_datasource_id_param_is_sanitized(self) -> None:
+        """Index names are built from the datasource id: only word characters
+        survive, so a hostile id cannot break the identifier."""
+        from simple_rag.tools.search import chunk_index_name
+
+        assert chunk_index_name("tech-architecture") == "chunk_index_tech_architecture"
+        assert chunk_index_name("a b;c") == "chunk_index_a_b_c"
+        assert chunk_index_name("default") == "chunk_index_default"
 
 
 # ---------------------------------------------------------------------------
@@ -364,9 +421,7 @@ class TestSearchError:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(side_effect=RuntimeError("Neo4j timeout"))
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2]:
+        with _patched_search_deps(mock_retriever):
             result = asyncio.run(search(query="test"))
 
         assert result["status"] == "error"
@@ -421,7 +476,7 @@ class TestRetrievalQueryTemplate:
             "patterns": [],
             "description": "test",
         }
-        query = build_retrieval_query(schema, 2)
+        query = build_retrieval_query(schema, 2, datasource_id="test")
         assert "DEPENDS_ON|CONTAINS" in query
         assert "1..2" in query
 
@@ -438,7 +493,7 @@ class TestRetrievalQueryTemplate:
             "patterns": [],
             "description": "test",
         }
-        query = build_retrieval_query(schema, 2)
+        query = build_retrieval_query(schema, 2, datasource_id="test")
         assert "[:RELATES_TO|PART_OF*1..2]" in query
 
     def test_build_query_rejects_invalid_relationship_type(self) -> None:
@@ -453,7 +508,7 @@ class TestRetrievalQueryTemplate:
             "description": "test",
         }
         with pytest.raises(ValueError):
-            build_retrieval_query(schema, 2)
+            build_retrieval_query(schema, 2, datasource_id="test")
 
 
 # ---------------------------------------------------------------------------
@@ -482,6 +537,25 @@ class TestFormatSearchResult:
         assert item.metadata["entities"] == [{"name": "E1", "type": "Concept"}]
         assert item.metadata["connections"] == [{"name": "E2", "type": "Term"}]
 
+    def test_formatter_never_returns_null_document_title(self) -> None:
+        """A missing/None document_title becomes an empty string, never null
+        (spec review: 'no null enrichment fields' — chunks ingested before the
+        title metadata landed must not surface null)."""
+        from simple_rag.tools.search import format_search_result
+
+        record = {
+            "chunk_text": "text",
+            "document_title": None,
+            "entities": [],
+            "connections": [],
+            "score": 0.1,
+        }
+        item = format_search_result(record)  # type: ignore[arg-type]
+
+        assert item.metadata is not None
+        assert item.metadata["document_title"] == ""
+        assert item.metadata["document_title"] is not None
+
     def test_formatter_defaults_empty_lists(self) -> None:
         """Missing entities/connections default to empty lists (no nulls)."""
         from simple_rag.tools.search import format_search_result
@@ -508,9 +582,8 @@ class TestFormatSearchResult:
             return_value=_make_mock_search_response([])
         )
 
-        with _mock_search_deps(mock_retriever)[0], \
-             _mock_search_deps(mock_retriever)[1], \
-             _mock_search_deps(mock_retriever)[2] as mock_class:
+        with _patched_search_deps(mock_retriever):
+            mock_class = mock_retriever.class_mock
             asyncio.run(search(query="test"))
 
         assert mock_class.call_args.kwargs["result_formatter"] is format_search_result

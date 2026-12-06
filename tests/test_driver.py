@@ -4,7 +4,8 @@ Covers:
 - _get_driver() singleton lifecycle
 - _ensure_vector_index() creates chunk_index and entity_index
 - Vector index creation uses cosine similarity
-- Existing indexes are dropped and recreated (no re-embedding)
+- Existing indexes are dropped, awaited (DROP is async), then recreated
+- Per-datasource chunk indexes (chunk_index_<datasource>)
 - Vector index creation uses mocked Neo4j driver (no real DB needed)
 """
 
@@ -116,11 +117,17 @@ def _make_mock_driver(
     *,
     similarity: str = "cosine",
     dimensions: int | None = None,
+    per_datasource: list[str] | None = None,
 ) -> tuple[MagicMock, MagicMock]:
     """Create a mock driver whose SHOW INDEXES returns *existing_index_names*.
 
     Existing index records report the given similarity function and
     dimensions (defaulting to a matching definition: cosine, 2560).
+
+    Args:
+        existing_index_names: Global index names that already exist.
+        per_datasource: Datasource ids whose per-datasource chunk index
+            (chunk_index_<id>) already exists.
 
     Returns:
         (mock_driver, mock_session) — the session mock records all run() calls.
@@ -143,23 +150,30 @@ def _make_mock_driver(
 
 class TestEnsureVectorIndex:
     def test_ensure_vector_index_creates_both_indexes(self) -> None:
-        """Both chunk_index and entity_index are created when missing."""
+        """entity_index plus every shipped datasource's chunk index are created."""
         mock_driver, _mock_session = _make_mock_driver()
 
         with patch.object(driver, "create_vector_index") as MockCreateIndex:
             driver._ensure_vector_index(mock_driver)
 
-            assert MockCreateIndex.call_count == 2
+            names = [call.args[1] for call in MockCreateIndex.call_args_list]
+            assert names == [
+                "entity_index",
+                "chunk_index_default",
+                "chunk_index_project_plan",
+                "chunk_index_research_paper",
+                "chunk_index_tech_architecture",
+            ]
             calls = MockCreateIndex.call_args_list
-            # name is passed positionally (2nd arg), rest are kwargs
-            assert calls[0].args[1] == "chunk_index"
-            assert calls[0].kwargs["label"] == "Chunk"
-            assert calls[0].kwargs["embedding_property"] == "embedding"
-            assert calls[0].kwargs["similarity_fn"] == "cosine"
+            entity_call = calls[0]
+            assert entity_call.kwargs["label"] == "Entity"
+            assert entity_call.kwargs["embedding_property"] == "embedding"
+            assert entity_call.kwargs["similarity_fn"] == "cosine"
 
-            assert calls[1].args[1] == "entity_index"
-            assert calls[1].kwargs["label"] == "Entity"
-            assert calls[1].kwargs["similarity_fn"] == "cosine"
+            chunk_call = calls[1]
+            assert chunk_call.kwargs["label"] == "Chunk"
+            assert chunk_call.kwargs["embedding_property"] == "embedding"
+            assert chunk_call.kwargs["similarity_fn"] == "cosine"
 
     def test_ensure_vector_index_uses_cosine_similarity(self) -> None:
         """All vector indexes are created with cosine similarity."""
@@ -174,7 +188,13 @@ class TestEnsureVectorIndex:
     def test_ensure_vector_index_leaves_matching_indexes_untouched(self) -> None:
         """An existing cosine index with matching dimensions is NOT dropped."""
         mock_driver, mock_session = _make_mock_driver(
-            existing_index_names=["chunk_index", "entity_index"]
+            existing_index_names=[
+                "entity_index",
+                "chunk_index_default",
+                "chunk_index_project_plan",
+                "chunk_index_research_paper",
+                "chunk_index_tech_architecture",
+            ]
         )
 
         with patch.object(driver, "create_vector_index") as MockCreateIndex:
@@ -182,32 +202,49 @@ class TestEnsureVectorIndex:
 
         run_queries = [c.args[0] for c in mock_session.run.call_args_list]
         assert not any(q.startswith("DROP INDEX") for q in run_queries)
+        assert not any("awaitIndex" in q for q in run_queries)
 
         # Still (re)asserted via create_vector_index — it is idempotent when
         # the index definition already matches (no DROP issued beforehand).
-        assert MockCreateIndex.call_count == 2
+        assert MockCreateIndex.call_count == 5
 
     def test_ensure_vector_index_drops_and_recreates_drifted_indexes(self) -> None:
         """An existing index whose definition differs (e.g. Euclidean before
-        an upgrade) is dropped, then recreated so stored vectors are
-        re-indexed as-is — no re-embedding, no re-ingest."""
+        an upgrade) is dropped, awaited, then recreated so stored vectors are
+        re-indexed as-is — no re-embedding, no re-ingest.
+
+        DROP INDEX is asynchronous server-side: recreating immediately would
+        race the drop (CREATE ... IF NOT EXISTS can be silently skipped while
+        the old index is still dropping), so each drop is awaited with
+        db.awaitIndex before recreating.
+        """
         mock_driver, mock_session = _make_mock_driver(
-            existing_index_names=["chunk_index", "entity_index"],
+            existing_index_names=[
+                "entity_index",
+                "chunk_index_default",
+                "chunk_index_project_plan",
+                "chunk_index_research_paper",
+                "chunk_index_tech_architecture",
+            ],
             similarity="euclidean",
         )
 
         with patch.object(driver, "create_vector_index") as MockCreateIndex:
             driver._ensure_vector_index(mock_driver)
 
-        # Every run() call that wasn't SHOW INDEXES was a DROP
         run_queries = [c.args[0] for c in mock_session.run.call_args_list]
         drop_queries = [q for q in run_queries if q.startswith("DROP INDEX")]
-        assert len(drop_queries) == 2
-        assert any("chunk_index" in q for q in drop_queries)
-        assert any("entity_index" in q for q in drop_queries)
+        assert len(drop_queries) == 5
 
-        # And both indexes were recreated after being dropped
-        assert MockCreateIndex.call_count == 2
+        # Each drop is awaited: one db.awaitIndex call per dropped index, and
+        # every await follows its DROP in the call order.
+        await_queries = [q for q in run_queries if "awaitIndex" in q]
+        assert len(await_queries) == 5
+        for i, drop_q in enumerate(drop_queries):
+            assert run_queries.index(await_queries[i]) > run_queries.index(drop_q)
+
+        # And all indexes were recreated after being dropped
+        assert MockCreateIndex.call_count == 5
 
     def test_ensure_vector_index_does_not_drop_when_index_missing(self) -> None:
         """No DROP is issued when the index does not exist yet."""
@@ -218,7 +255,7 @@ class TestEnsureVectorIndex:
 
         run_queries = [c.args[0] for c in mock_session.run.call_args_list]
         assert not any(q.startswith("DROP INDEX") for q in run_queries)
-        assert MockCreateIndex.call_count == 2
+        assert MockCreateIndex.call_count == 5
 
     def test_ensure_vector_index_raises_when_index_creation_fails(self) -> None:
         """Index creation failures surface loudly: search depends on the
@@ -236,7 +273,13 @@ class TestEnsureVectorIndex:
     def test_ensure_vector_index_drops_when_dimensions_drift(self) -> None:
         """A cosine index created with the wrong dimensions is recreated."""
         mock_driver, mock_session = _make_mock_driver(
-            existing_index_names=["chunk_index", "entity_index"],
+            existing_index_names=[
+                "entity_index",
+                "chunk_index_default",
+                "chunk_index_project_plan",
+                "chunk_index_research_paper",
+                "chunk_index_tech_architecture",
+            ],
             dimensions=768,
         )
 
@@ -245,8 +288,40 @@ class TestEnsureVectorIndex:
 
         run_queries = [c.args[0] for c in mock_session.run.call_args_list]
         drop_queries = [q for q in run_queries if q.startswith("DROP INDEX")]
-        assert len(drop_queries) == 2
-        assert MockCreateIndex.call_count == 2
+        assert len(drop_queries) == 5
+        assert MockCreateIndex.call_count == 5
+
+    def test_ensure_vector_index_creates_missing_datasource_index(self) -> None:
+        """A datasource whose chunk index is missing still gets its (re)assert:
+        create_vector_index is idempotent (IF NOT EXISTS), and only the
+        *missing* index needs no drop — the others are left untouched."""
+        mock_driver, mock_session = _make_mock_driver(
+            existing_index_names=[
+                "entity_index",
+                "chunk_index_default",
+                "chunk_index_project_plan",
+                "chunk_index_research_paper",
+                # chunk_index_tech_architecture missing on purpose
+            ]
+        )
+
+        with patch.object(driver, "create_vector_index") as MockCreateIndex:
+            driver._ensure_vector_index(mock_driver)
+
+        # All five indexes are (re)asserted; the missing one is among them
+        names = [call.args[1] for call in MockCreateIndex.call_args_list]
+        assert "chunk_index_tech_architecture" in names
+
+        # No DROP is issued: every existing index matched its definition,
+        # and the missing one needs no drop (IF NOT EXISTS creates it).
+        run_queries = [c.args[0] for c in mock_session.run.call_args_list]
+        assert not any(q.startswith("DROP INDEX") for q in run_queries)
+
+    def test_chunk_index_name_sanitizes_datasource_id(self) -> None:
+        """Index names are identifiers: only word characters survive."""
+        assert driver.chunk_index_name("tech-architecture") == "chunk_index_tech_architecture"
+        assert driver.chunk_index_name("default") == "chunk_index_default"
+        assert driver.chunk_index_name("weird name!") == "chunk_index_weird_name_"
 
     def test_ensure_vector_index_uses_provider_config_dimensions(self) -> None:
         """Uses embedding_dimension from ProviderConfig."""
@@ -265,10 +340,34 @@ class TestEnsureVectorIndex:
 
             driver._ensure_vector_index(mock_driver)
 
-            # Called twice (chunk_index + entity_index), both with 2048
-            assert MockCreateIndex.call_count == 2
+            # Every index is created with the configured dimensions
+            assert MockCreateIndex.call_count == 5
             for call_args in MockCreateIndex.call_args_list:
                 assert call_args.kwargs["dimensions"] == 2048
+
+
+# ---------------------------------------------------------------------------
+# ensure_vector_indexes — search-side index health check
+# ---------------------------------------------------------------------------
+
+
+class TestEnsureVectorIndexes:
+    def test_ensure_vector_indexes_uses_singleton_driver(self) -> None:
+        """The search-side check runs against the singleton driver."""
+        with patch.object(driver, "_get_driver") as mock_get_driver, \
+             patch.object(driver, "_ensure_vector_index") as mock_ensure:
+            driver.ensure_vector_indexes()
+
+        mock_get_driver.assert_called_once()
+        mock_ensure.assert_called_once_with(mock_get_driver.return_value)
+
+    def test_ensure_vector_indexes_propagates_failures(self) -> None:
+        """Index health failures surface to the caller (search must not run
+        against a missing index and silently return nothing)."""
+        with patch.object(driver, "_get_driver"), \
+             patch.object(driver, "_ensure_vector_index", side_effect=RuntimeError("boom")):
+            with pytest.raises(RuntimeError, match="boom"):
+                driver.ensure_vector_indexes()
 
 
 # ---------------------------------------------------------------------------

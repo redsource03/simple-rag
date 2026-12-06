@@ -4,7 +4,9 @@ Covers:
 - _install_counting_extractor swaps the pipeline's extractor for the counting
   wrapper, preserving the inner extractor's configuration
 - A non-LLM extractor raises ConfigurationError (counter would lie)
-- _get_kg_pipeline returns (pipeline, counter) and installs the wrapper
+- _get_kg_pipeline returns (pipeline, counter), installs the wrapper, and
+  ensures vector indexes exist for every datasource
+- DatasourceStampSplitter stamps every chunk with its datasource id
 """
 
 from unittest.mock import MagicMock, patch
@@ -121,9 +123,9 @@ class TestGetKgPipeline:
              patch.object(pipeline_module, "_get_llm"), \
              patch.object(pipeline_module, "_get_embedder"), \
              patch.object(pipeline_module, "_get_driver"), \
-             patch.object(pipeline_module, "_ensure_vector_index"), \
+             patch.object(pipeline_module, "ensure_vector_indexes"), \
              patch.object(pipeline_module, "SimpleKGPipeline") as mock_simple_kg, \
-             patch.object(pipeline_module, "FixedSizeSplitter"):
+             patch.object(pipeline_module, "DatasourceStampSplitter"):
             mock_config.return_value = MagicMock()
             mock_simple_kg.return_value = mock_pipeline
             mock_inner_pipeline.get_node_by_name.return_value.component = inner
@@ -136,3 +138,66 @@ class TestGetKgPipeline:
         # The wrapper was installed on the pipeline
         installed = mock_inner_pipeline.set_component.call_args.args[1]
         assert isinstance(installed, CountingEntityRelationExtractor)
+
+    def test_ensures_vector_indexes_for_all_datasources(self) -> None:
+        """Index health is checked for every shipped datasource, not just the
+        one being ingested — an index drifted at upgrade time must be recreated
+        before the next ingestion, whatever datasource that is."""
+        inner = _make_inner_extractor()
+        mock_pipeline, mock_inner_pipeline = _make_pipeline_with_extractor(inner)
+
+        with patch.object(pipeline_module, "build_pipeline_config"), \
+             patch.object(pipeline_module, "_get_llm"), \
+             patch.object(pipeline_module, "_get_embedder"), \
+             patch.object(pipeline_module, "_get_driver"), \
+             patch.object(pipeline_module, "ensure_vector_indexes") as mock_ensure, \
+             patch.object(pipeline_module, "SimpleKGPipeline") as mock_simple_kg, \
+             patch.object(pipeline_module, "DatasourceStampSplitter"):
+            mock_simple_kg.return_value = mock_pipeline
+            mock_inner_pipeline.get_node_by_name.return_value.component = inner
+
+            pipeline_module._get_kg_pipeline("tech-architecture")
+
+        mock_ensure.assert_called_once_with()
+
+
+# ---------------------------------------------------------------------------
+# DatasourceStampSplitter
+# ---------------------------------------------------------------------------
+
+
+class TestDatasourceStampSplitter:
+    def test_every_chunk_carries_its_datasource_id(self) -> None:
+        """The splitter stamps every chunk with its datasource id so the
+        Chunk node carries it (lexical_graph.create_chunk_node copies chunk
+        metadata onto node properties) and the per-datasource chunk index
+        can scope searches (spec review: no per-datasource isolation)."""
+        splitter = pipeline_module.DatasourceStampSplitter(
+            datasource_id="tech-architecture",
+            chunk_size=50,
+            chunk_overlap=5,
+        )
+
+        chunks = list(splitter.iter_chunks("word " * 200))
+
+        assert len(chunks) > 1  # the text really is split into several chunks
+        for chunk in chunks:
+            assert chunk.metadata is not None
+            assert chunk.metadata["datasource_id"] == "tech-architecture"
+
+    def test_run_preserves_stamp(self) -> None:
+        """The library's run() entry point (used by the pipeline graph)
+        yields the stamped chunks too."""
+        splitter = pipeline_module.DatasourceStampSplitter(
+            datasource_id="default",
+            chunk_size=50,
+            chunk_overlap=5,
+        )
+
+        import asyncio
+
+        result = asyncio.run(splitter.run("hello world " * 100))
+
+        assert result.chunks
+        for chunk in result.chunks:
+            assert (chunk.metadata or {}).get("datasource_id") == "default"

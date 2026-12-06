@@ -122,7 +122,13 @@ class TestAddDocumentSuccess:
     def test_add_document_calls_pipeline_with_content_and_title_metadata(self) -> None:
         """Pipeline is called with the document content via run_async(text=...),
         and the title/source/tags travel as document_metadata so the Document
-        node carries them (search surfaces document_title from there)."""
+        node carries them (search surfaces document_title from there).
+
+        The datasource_id does not travel through run_async (the library's
+        run_async accepts only text/document_metadata): the per-datasource
+        pipeline is built with a DatasourceStampSplitter that stamps every
+        chunk with its datasource id (spec review: no per-datasource
+        isolation)."""
         from simple_rag.tools.add_document import add_document
 
         mock_pipeline = _make_mock_pipeline()

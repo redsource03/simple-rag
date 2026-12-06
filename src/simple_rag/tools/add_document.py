@@ -84,7 +84,13 @@ async def add_document(
 
         # Run the knowledge graph pipeline on the text. The title/source/tags
         # travel as document metadata so the Document node carries them and
-        # search can surface the document title as graph augmentation.
+        # search can surface the document title as graph augmentation. The
+        # datasource_id does NOT travel through run_async (the library does
+        # not accept extra inputs): the pipeline is built per datasource with
+        # a DatasourceStampSplitter, which stamps every chunk with its
+        # datasource id so the Chunk node carries it and the per-datasource
+        # chunk index can scope searches (spec review: no per-datasource
+        # isolation).
         document_metadata: dict[str, Any] = {"title": title}
         if source is not None:
             document_metadata["source"] = source
