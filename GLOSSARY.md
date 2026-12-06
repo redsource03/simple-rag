@@ -64,4 +64,13 @@ This glossary captures the domain terminology for simple-rag.
 
 ## Configuration
 
-- **Configuration:** The settings that control simple-rag behavior, stored in a config file (e.g., `config.json` or `.env`).
+- **Configuration:** The settings that control simple-rag behavior, stored in environment variables (`.env`) with neutral defaults.
+
+## Knowledge Graph
+
+- **Schema:** A predefined YAML file that defines the vocabulary of a domain: its entity types, relationship types, and extraction patterns. Schemas are chosen by data source, never invented by the LLM (see ADR-0001).
+- **Data Source:** The body of documents being indexed, identified by a data source id. The data source id selects which schema governs ingestion and search; an absent data source id means the default schema.
+- **Entity:** A concept extracted from text by the LLM, typed by the schema's vocabulary. Entities are deduplicated by the entity resolution step.
+- **Entity Resolution:** The step that merges duplicate entities extracted from chunks, based on name matching.
+- **Graph Augmentation:** The enrichment of vector search results with knowledge-graph context (parent document, entities from the matched chunk, neighboring entities).
+- **Dropped Chunk:** A chunk whose extraction failed validation and was discarded rather than raising. Tracked as an ingestion metric so data loss stays visible.
