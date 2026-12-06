@@ -90,6 +90,27 @@ def _get_llm() -> OpenAILLM:
     )
 
 
+def _embedder_client_options(provider_config: ProviderConfig) -> dict[str, Any]:
+    """Build the client kwargs shared by both embedder provider branches."""
+    if provider_config.embedding_provider == "openai":
+        # OpenAI resolves base_url/api_key from the environment when unset.
+        return {
+            "base_url": provider_config.embedding_base_url or None,
+            "api_key": provider_config.embedding_api_key or None,
+        }
+
+    if provider_config.embedding_provider == "ollama":
+        return {
+            "base_url": provider_config.embedding_base_url or _OLLAMA_DEFAULT_BASE_URL,
+            "api_key": provider_config.embedding_api_key or _OLLAMA_DEFAULT_API_KEY,
+        }
+
+    raise ConfigurationError(
+        f"Unknown embedding provider '{provider_config.embedding_provider}'. "
+        f"Supported providers: 'openai', 'ollama'"
+    )
+
+
 def _get_embedder() -> OpenAIEmbeddings:
     """Return the embedder instance based on ProviderConfig.embedding_provider.
 
@@ -102,31 +123,8 @@ def _get_embedder() -> OpenAIEmbeddings:
     provider_config = ProviderConfig.from_env()
     model_name = _require_model(provider_config.embedding_model, "EMBEDDING_MODEL")
 
-    client_options = _embedder_client_options(provider_config)
-
     return OpenAIEmbeddings(
         model=model_name,
-        **client_options,
-    )
-
-
-def _embedder_client_options(provider_config: ProviderConfig) -> dict[str, Any]:
-    """Build the client kwargs shared by both embedder provider branches."""
-    if provider_config.embedding_provider == "openai":
-        return {
-            "base_url": provider_config.embedding_base_url or None,
-            "api_key": provider_config.embedding_api_key or None,
-            "timeout": provider_config.llm_timeout,
-        }
-
-    if provider_config.embedding_provider == "ollama":
-        return {
-            "base_url": provider_config.embedding_base_url or _OLLAMA_DEFAULT_BASE_URL,
-            "api_key": provider_config.embedding_api_key or _OLLAMA_DEFAULT_API_KEY,
-            "timeout": provider_config.llm_timeout,
-        }
-
-    raise ConfigurationError(
-        f"Unknown embedding provider '{provider_config.embedding_provider}'. "
-        f"Supported providers: 'openai', 'ollama'"
+        timeout=provider_config.llm_timeout,
+        **_embedder_client_options(provider_config),
     )

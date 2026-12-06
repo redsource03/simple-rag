@@ -165,10 +165,7 @@ def validate_entity_types(
         )
 
     # Deduplicate while preserving order
-    seen: dict[str, None] = {}
-    for t in entity_types:
-        seen.setdefault(t, None)
-    return list(seen)
+    return list(dict.fromkeys(entity_types))
 
 
 def build_pipeline_config(

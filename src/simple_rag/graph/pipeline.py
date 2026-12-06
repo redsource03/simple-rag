@@ -6,8 +6,6 @@ counting wrapper so dropped chunks stay visible as an ingestion metric
 (see ``counting_extractor``).
 """
 
-import logging
-
 from neo4j_graphrag.components.entity_relation_extractor import LLMEntityRelationExtractor
 from neo4j_graphrag.components.text_splitters.fixed_size_splitter import FixedSizeSplitter
 from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
@@ -21,8 +19,6 @@ from simple_rag.schema_loader import build_pipeline_config
 # Default text splitter configuration
 _DEFAULT_CHUNK_SIZE = 2800
 _DEFAULT_CHUNK_OVERLAP = 400
-
-logger = logging.getLogger(__name__)
 
 
 def _install_counting_extractor(pipeline: SimpleKGPipeline, counter: DroppedChunkCounter) -> None:

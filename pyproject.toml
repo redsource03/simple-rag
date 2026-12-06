@@ -40,7 +40,13 @@ target-version = ["py311"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-select = ["E", "F", "I", "N", "W"]
+
+[tool.ruff.lint]
+# E/F/W/I: errors, undefined names, whitespace, import sorting.
+# N (naming) is intentionally not selected: tests use PascalCase mock
+# variables (``MockConfig``) and class-named test functions
+# (``test_get_llm_openai_returns_OpenAILLM``) by convention.
+select = ["E", "F", "I", "W"]
 ignore = ["E501"]
 
 [tool.mypy]
