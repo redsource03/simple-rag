@@ -21,6 +21,11 @@ class TestGetDriver:
         """Reset the singleton before each test."""
         driver._driver = None
 
+    def teardown_method(self) -> None:
+        """Reset the singleton after each test so a mock driver never
+        leaks into other test modules."""
+        driver._driver = None
+
     def test_get_driver_returns_singleton(self) -> None:
         """Two calls to _get_driver() return the same driver instance."""
         with patch.object(driver, "Neo4jConfig") as MockConfig:

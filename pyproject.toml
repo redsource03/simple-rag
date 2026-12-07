@@ -56,3 +56,6 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+markers = [
+    "live: tests that require a live Neo4j server (skipped unless NEO4J_TEST_URI is set)",
+]

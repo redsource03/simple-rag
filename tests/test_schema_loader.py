@@ -81,7 +81,7 @@ class TestLoadSchema:
         """Passing an empty or non-string datasource_id returns None."""
         result = schema_loader.load_schema("", schemas_dir=self._schemas_dir)
         assert result is None
-        result = schema_loader.load_schema(None, schemas_dir=self._schemas_dir)  # type: ignore[arg-type]
+        result = schema_loader.load_schema(None, schemas_dir=self._schemas_dir)
         assert result is None
 
     def test_load_schema_missing_required_keys(self) -> None:

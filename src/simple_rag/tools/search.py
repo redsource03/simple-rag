@@ -1,67 +1,34 @@
-"""search MCP tool — semantic vector search with graph traversal.
+"""search MCP tool — semantic vector search with per-schema graph traversal.
 
-Uses VectorCypherRetriever to find relevant chunks, then traverses
-Chunk → Entity → Community → Entity relationships with configurable hops.
+Uses VectorCypherRetriever to find relevant chunks, then the per-schema
+query generator (simple_rag.graph.query_generator) builds a retrieval query
+from the selected schema's vocabulary targeting the graph shape the
+ingestion pipeline actually writes:
 
-The Cypher query is defined as a module-level constant for testability.
+    (Chunk)-[:FROM_DOCUMENT]->(Document)
+    (Entity, schema-typed)-[:FROM_CHUNK]->(Chunk)
+    (Entity)-[:{schema relationship types}*1..max_hops]-(neighbor)
 """
 
+import logging
 from typing import Any, Optional
 
 from fastmcp import FastMCP
 from neo4j_graphrag.retrievers import VectorCypherRetriever
 
 from simple_rag.graph.driver import _get_driver
-from simple_rag.graph.pipeline import _get_kg_pipeline
+from simple_rag.graph.query_generator import (
+    SchemaVocabulary,
+    effective_max_hops,
+    generate_retrieval_query,
+)
 from simple_rag.llm.factory import _get_embedder
+from simple_rag.schema_loader import load_schema
 
-# Module-level Cypher query constant (not inline in function)
-CYPHER_QUERY = """
-// 1. Get parent Document metadata
-OPTIONAL MATCH (node)-[:PART_OF]->(doc:Document)
+logger = logging.getLogger(__name__)
 
-// 2. Traverse from matched Chunk (`node`) -> Entity
-OPTIONAL MATCH (node)-[:HAS_ENTITY]->(e:Entity)
-WHERE ($entity_types IS NULL OR e.entity_type IN $entity_types)
-
-// 3. Get Entity's Community summary (if present)
-OPTIONAL MATCH (e)-[:IN_COMMUNITY]->(comm:Community)
-
-// 4. Traverse Entity -> Entity relationships up to safe_hops
-OPTIONAL MATCH path = (e)-[:RELATES_TO*1..{safe_hops}]-(neighbor:Entity)
-
-WITH node, score, doc, e, comm,
-     collect(DISTINCT {{
-         name: neighbor.name,
-         type: neighbor.entity_type,
-         hops: length(path)
-     }}) AS raw_connections
-
-// Filter out null placeholder entries when no neighbors exist
-WITH node, score, doc, e, comm,
-     [c IN raw_connections WHERE c.name IS NOT NULL] AS connections
-
-RETURN node.text AS chunk_text,
-       doc.title AS document_title,
-       e.name AS entity_name,
-       e.entity_type AS entity_type,
-       e.description AS entity_description,
-       comm.summary AS community_summary,
-       connections,
-       score
-ORDER BY score DESC
-LIMIT $limit
-"""
-
-# Max hops constant
-_MAX_HOPS = 4
-_MIN_HOPS = 1
-
-
-def _clamp_hops(max_hops: int) -> int:
-    """Clamp max_hops to [1, 4] to prevent runaway traversals."""
-    return max(_MIN_HOPS, min(int(max_hops), _MAX_HOPS))
-
+_DEFAULT_SCHEMA_ID = "default"
+_DEFAULT_CHUNK_INDEX_NAME = "chunk_index"
 
 _mcp_server: Optional[FastMCP] = None
 
@@ -70,6 +37,40 @@ def set_mcp_server(server: FastMCP) -> None:
     """Inject the MCP server instance for decorator registration."""
     global _mcp_server
     _mcp_server = server
+
+
+def _resolve_vocabulary(datasource_id: Optional[str]) -> SchemaVocabulary:
+    """Load the schema vocabulary for *datasource_id*, falling back to default.
+
+    Args:
+        datasource_id: Optional datasource schema identifier.
+
+    Returns:
+        The SchemaVocabulary for the resolved schema.
+
+    Raises:
+        ValueError: If the resolved schema (or the default fallback) cannot
+            be loaded or is invalid.
+    """
+    schema_id = datasource_id or _DEFAULT_SCHEMA_ID
+    schema = load_schema(schema_id)
+    if schema is None:
+        raise ValueError(
+            f"Schema '{schema_id}' not found or invalid; cannot generate a retrieval query."
+        )
+    # A bare-string vocabulary would splinter into single characters under
+    # list(); reject it here so the failure is a clear schema error.
+    for key in ("node_types", "relationship_types"):
+        value = schema.get(key)
+        if not isinstance(value, list):
+            raise ValueError(
+                f"Schema '{schema_id}' has invalid {key}: expected a list of "
+                f"identifier strings, got {value!r}."
+            )
+    return SchemaVocabulary(
+        node_types=list(schema["node_types"]),
+        relationship_types=list(schema["relationship_types"]),
+    )
 
 
 async def search(
@@ -82,16 +83,22 @@ async def search(
 ) -> dict[str, Any]:
     """Search the knowledge graph using semantic vector search and graph traversal.
 
-    Finds the most relevant text chunks for a natural language query, then traverses
-    connected Documents, Entities, Communities, and related Entities up to `max_hops`.
+    Finds the most relevant text chunks for a natural language query, then
+    traverses the parent Document, the entities attached to the matched
+    chunk, and neighboring entities via the selected schema's relationship
+    types up to ``max_hops``. The retrieval query is generated at request
+    time from the schema's vocabulary, so search behavior follows schema
+    changes automatically.
 
     Args:
         query: Natural language question or search query.
-        datasource_id: Optional datasource schema identifier (passed to pipeline).
+        datasource_id: Optional datasource schema identifier. Absent means
+            the default schema.
         max_hops: Number of relationship hops to traverse (default: 2, clamped to [1, 4]).
         top_k: Number of initial text chunks to retrieve via vector similarity (default: 5).
         limit: Maximum number of graph result records to return (default: 20).
-        entity_types: Optional list of entity types to filter by (e.g., ["Person", "Organization"]).
+        entity_types: Optional list of schema node types to filter entities by
+            (e.g., ["Task", "Risk"]). Unknown values match nothing.
 
     Returns:
         On success:
@@ -110,47 +117,45 @@ async def search(
             }
     """
     try:
-        # Get driver and embedder
+        logger.info(
+            "search started: datasource_id=%r, max_hops=%d, top_k=%d, limit=%d",
+            datasource_id,
+            max_hops,
+            top_k,
+            limit,
+        )
+
         driver = _get_driver()
         embedder = _get_embedder()
 
-        # Clamp max_hops to prevent runaway traversals
-        safe_hops = _clamp_hops(max_hops)
+        # effective_max_hops() is the generator's own clamp helper, so the
+        # reported filters match the query that actually runs.
+        vocabulary = _resolve_vocabulary(datasource_id)
+        retrieval_query = generate_retrieval_query(
+            schema_vocabulary=vocabulary,
+            max_hops=max_hops,
+            entity_types=entity_types,
+        )
 
-        # Build the Cypher query with the clamped hop count
-        retrieval_query = CYPHER_QUERY.format(safe_hops=safe_hops)
-
-        # Use datasource_id for schema-aware indexing if provided
-        index_name = "chunk_index"
-        if datasource_id is not None:
-            # Validate datasource exists via schema_loader (no-op for now)
-            _get_kg_pipeline(datasource_id)  # noqa: F841
-
-        # Create the retriever
         retriever = VectorCypherRetriever(
             driver,
-            index_name,
+            _DEFAULT_CHUNK_INDEX_NAME,
             retrieval_query,
             embedder,
         )
 
-        # Execute the search
         search_response = retriever.search(
             query_text=query,
             top_k=top_k,
             query_params={
-                "entity_types": entity_types if entity_types else None,
                 "limit": limit,
             },
         )
 
-        # Format RetrieverResult items into clean JSON-serializable dicts
-        formatted_results = []
-        for item in search_response.items:
-            formatted_results.append({
-                "content": item.content,
-                "metadata": item.metadata or {},
-            })
+        formatted_results = [
+            {"content": item.content, "metadata": item.metadata or {}}
+            for item in search_response.items
+        ]
 
         return {
             "status": "success",
@@ -159,13 +164,20 @@ async def search(
             "filters": {
                 "query_text": query,
                 "entity_types": entity_types,
-                "max_hops": safe_hops,
+                "max_hops": effective_max_hops(max_hops),
                 "top_k": top_k,
                 "limit": limit,
             },
         }
 
     except Exception as exc:
+        logger.exception(
+            "search failed: datasource_id=%r, max_hops=%d, top_k=%d, limit=%d",
+            datasource_id,
+            max_hops,
+            top_k,
+            limit,
+        )
         return {
             "status": "error",
             "results": [],

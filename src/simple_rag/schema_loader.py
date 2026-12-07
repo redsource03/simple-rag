@@ -13,8 +13,9 @@ from typing import Any
 
 import yaml
 
-# Default location for predefined schemas
-_DEFAULT_SCHEMAS_DIR = Path(__file__).resolve().parent.parent.parent.parent / ".agents" / "schemas"
+# Default location for predefined schemas (repo root / .agents/schemas).
+# __file__ is <repo>/src/simple_rag/schema_loader.py; parents[2] is <repo>.
+_DEFAULT_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / ".agents" / "schemas"
 
 _REQUIRED_KEYS = {"node_types", "relationship_types", "patterns", "description"}
 
