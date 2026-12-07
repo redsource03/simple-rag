@@ -32,7 +32,13 @@ _SEED_VOCABULARY = SchemaVocabulary(
 
 # Index names created by driver_module.ensure_all_indexes.
 # For the test schemas, we expect chunk_index plus schema-declared indexes.
-_EXPECTED_INDEX_NAMES = ["chunk_index", "paper_index", "project_index", "system_index"]
+_EXPECTED_INDEX_NAMES = [
+    "chunk_index",
+    "concept_index",
+    "paper_index",
+    "project_index",
+    "system_index",
+]
 
 
 def _index_names_on_server(graph_driver: Any) -> list[str]:
