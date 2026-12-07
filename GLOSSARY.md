@@ -68,7 +68,7 @@ This glossary captures the domain terminology for simple-rag.
 
 ## Knowledge Graph
 
-- **Schema:** A predefined YAML file that defines the vocabulary of a domain: its entity types, relationship types, and extraction patterns. Schemas are chosen by data source, never invented by the LLM (see ADR-0001).
+- **Schema:** A predefined YAML file that defines the vocabulary of a domain: its entity types, relationship types, and extraction patterns. Schemas are chosen by data source
 - **Data Source:** The body of documents being indexed, identified by a data source id. The data source id selects which schema governs ingestion and search; an absent data source id means the default schema.
 - **Entity:** A concept extracted from text by the LLM, typed by the schema's vocabulary. Entities are deduplicated by the entity resolution step.
 - **Entity Resolution:** The step that merges duplicate entities extracted from chunks, based on name matching.
