@@ -37,6 +37,16 @@ class SchemaVocabulary(NamedTuple):
     relationship_types: Sequence[str]
 
 
+# Both UNION branches of the generated query collect neighbor connections
+# with this identical clause; keeping a single copy prevents the two
+# branches from drifting apart.
+_COLLECT_CONNECTIONS = """collect(DISTINCT {
+         name: neighbor.name,
+         type: [l IN labels(neighbor) WHERE l <> "__Entity__"][0],
+         hops: length(path)
+     }) AS raw_connections"""
+
+
 def _validate_identifier(token: str, kind: str) -> str:
     """Validate a single vocabulary token is a safe Cypher identifier.
 
@@ -77,25 +87,23 @@ def _validate_identifiers(vocabulary: SchemaVocabulary) -> SchemaVocabulary:
             "Schema vocabulary has empty relationship_types; a schema with no "
             "relationship types cannot produce a meaningful retrieval query."
         )
-    for nt in vocabulary.node_types:
-        _validate_identifier(nt, "node_type")
-    for rt in vocabulary.relationship_types:
-        _validate_identifier(rt, "relationship_type")
+    for tokens, kind in (
+        (vocabulary.node_types, "node_type"),
+        (vocabulary.relationship_types, "relationship_type"),
+    ):
+        for token in tokens:
+            _validate_identifier(token, kind)
     return vocabulary
 
 
-def _clamp_hops(max_hops: int) -> int:
-    """Clamp max_hops to [MIN_HOPS, MAX_HOPS] to prevent runaway traversals."""
-    return max(MIN_HOPS, min(int(max_hops), MAX_HOPS))
-
-
 def effective_max_hops(max_hops: int) -> int:
-    """The hop depth the generated query will actually use.
+    """Clamp max_hops to [MIN_HOPS, MAX_HOPS] to prevent runaway traversals.
 
-    Single source of truth: the search tool reports this value so the
-    ``filters`` it returns always match the traversal that runs.
+    Single source of truth for the hop depth the generated query uses:
+    the search tool reports this value so the ``filters`` it returns
+    always match the traversal that runs.
     """
-    return _clamp_hops(max_hops)
+    return max(MIN_HOPS, min(int(max_hops), MAX_HOPS))
 
 
 def _validate_entity_types(
@@ -111,7 +119,6 @@ def _validate_entity_types(
         QueryGenerationError: If a token is not a valid Cypher identifier.
     """
     known_labels = set(vocabulary.node_types)
-    validated: list[str] = []
     for et in entity_types:
         _validate_identifier(et, "entity_type")
         if et not in known_labels:
@@ -121,8 +128,7 @@ def _validate_entity_types(
                 et,
                 list(vocabulary.node_types),
             )
-        validated.append(et)
-    return validated
+    return list(entity_types)
 
 
 def generate_retrieval_query(
@@ -167,14 +173,15 @@ def generate_retrieval_query(
             (vocabulary or entity_types) is not a valid Cypher identifier.
     """
     vocabulary = _validate_identifiers(schema_vocabulary)
-    safe_hops = _clamp_hops(max_hops)
+    safe_hops = effective_max_hops(max_hops)
 
-    entity_label_alternation = "|".join(vocabulary.node_types)
+    active_types = (
+        _validate_entity_types(vocabulary, entity_types)
+        if entity_types
+        else vocabulary.node_types
+    )
+    entity_label_alternation = "|".join(active_types)
     rel_type_alternation = "|".join(vocabulary.relationship_types)
-
-    if entity_types:
-        validated_types = _validate_entity_types(vocabulary, entity_types)
-        entity_label_alternation = "|".join(validated_types)
 
     logger.debug(
         "Generating retrieval query: node_types=%s, relationship_types=%s, "
@@ -195,11 +202,7 @@ OPTIONAL MATCH path = (e)-[:{rel_type_alternation}*1..{safe_hops}]-(neighbor)
 WHERE neighbor <> e
 
 WITH node, score, doc, e,
-     collect(DISTINCT {{
-         name: neighbor.name,
-         type: [l IN labels(neighbor) WHERE l <> "__Entity__"][0],
-         hops: length(path)
-     }}) AS raw_connections
+     {_COLLECT_CONNECTIONS}
 
 WITH node, score, doc, e,
      [c IN raw_connections WHERE c.name IS NOT NULL] AS connections
@@ -222,11 +225,7 @@ WHERE neighbor <> node
   AND any(l IN labels(neighbor) WHERE l IN ['{entity_label_alternation}'])
 
 WITH node, score,
-     collect(DISTINCT {{
-         name: neighbor.name,
-         type: [l IN labels(neighbor) WHERE l <> "__Entity__"][0],
-         hops: length(path)
-     }}) AS raw_connections
+     {_COLLECT_CONNECTIONS}
 
 WITH node, score,
      [c IN raw_connections WHERE c.name IS NOT NULL] AS connections

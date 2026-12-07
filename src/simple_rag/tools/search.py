@@ -52,7 +52,7 @@ def _resolve_vocabulary(datasource_id: Optional[str]) -> SchemaVocabulary:
         ValueError: If the resolved schema (or the default fallback) cannot
             be loaded or is invalid.
     """
-    schema_id = datasource_id if datasource_id else _DEFAULT_SCHEMA_ID
+    schema_id = datasource_id or _DEFAULT_SCHEMA_ID
     schema = load_schema(schema_id)
     if schema is None:
         raise ValueError(
@@ -116,11 +116,9 @@ async def search(
             limit,
         )
 
-        # Get driver and embedder
         driver = _get_driver()
         embedder = _get_embedder()
 
-        # Build the per-schema retrieval query from the schema's vocabulary.
         # effective_max_hops() is the generator's own clamp helper, so the
         # reported filters match the query that actually runs.
         vocabulary = _resolve_vocabulary(datasource_id)
@@ -129,9 +127,7 @@ async def search(
             max_hops=max_hops,
             entity_types=entity_types,
         )
-        effective = effective_max_hops(max_hops)
 
-        # Create the retriever
         retriever = VectorCypherRetriever(
             driver,
             _DEFAULT_CHUNK_INDEX_NAME,
@@ -139,7 +135,6 @@ async def search(
             embedder,
         )
 
-        # Execute the search
         search_response = retriever.search(
             query_text=query,
             top_k=top_k,
@@ -148,13 +143,10 @@ async def search(
             },
         )
 
-        # Format RetrieverResult items into clean JSON-serializable dicts
-        formatted_results = []
-        for item in search_response.items:
-            formatted_results.append({
-                "content": item.content,
-                "metadata": item.metadata or {},
-            })
+        formatted_results = [
+            {"content": item.content, "metadata": item.metadata or {}}
+            for item in search_response.items
+        ]
 
         return {
             "status": "success",
@@ -163,7 +155,7 @@ async def search(
             "filters": {
                 "query_text": query,
                 "entity_types": entity_types,
-                "max_hops": effective,
+                "max_hops": effective_max_hops(max_hops),
                 "top_k": top_k,
                 "limit": limit,
             },
