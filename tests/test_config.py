@@ -60,7 +60,7 @@ class TestProviderConfig:
         config = ProviderConfig()
         assert config.llm_provider == "ollama"
         assert config.embedding_provider == "ollama"
-        assert config.llm_model == "mdq100/qwen3.5-coder:35b"
+        assert config.llm_model == "qwen-coder"
         assert config.embedding_model == "qwen3-embedding-cpu"
         assert config.llm_max_tokens == 4096
         assert config.llm_temperature == 0.0
