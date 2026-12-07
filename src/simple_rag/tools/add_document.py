@@ -38,6 +38,18 @@ def set_mcp_server(server: FastMCP) -> None:
     _mcp_server = server
 
 
+def _extraction_store(pipeline: Any) -> Any:
+    """Return the pipeline's component store (where stage results are kept).
+
+    The store lives behind library internals — ``SimpleKGPipeline.runner``
+    is a ``PipelineRunner`` whose ``pipeline`` attribute is the underlying
+    ``Pipeline``, which owns the store. This accessor is the single place
+    that walk is spelled out: a library upgrade that moves it breaks here
+    (and only here), not scattered through the tool's logic.
+    """
+    return pipeline.runner.pipeline.store
+
+
 def _count_extraction(
     pipeline: Any, result: Any, datasource_id: Optional[str] = None
 ) -> dict[str, int]:
@@ -66,8 +78,9 @@ def _count_extraction(
     try:
         # PipelineResult carries no component results; the component store
         # on the pipeline that produced it does (keyed "{run_id}:{stage}").
-        store = pipeline.runner.pipeline.store
-        extracted = store.all().get(f"{result.run_id}:{_EXTRACTOR_COMPONENT}")
+        extracted = _extraction_store(pipeline).all().get(
+            f"{result.run_id}:{_EXTRACTOR_COMPONENT}"
+        )
         nodes = (extracted or {}).get("nodes") or []
         entity_nodes = [
             node
@@ -139,13 +152,6 @@ async def add_document(
             }
     """
     try:
-        logger.info(
-            "add_document started: datasource_id=%r, title=%r, content_length=%d",
-            datasource_id,
-            title,
-            len(content),
-        )
-
         # _get_kg_pipeline validates datasource_id via schema_loader internally
         kg_pipeline = _get_kg_pipeline(datasource_id)
 
@@ -153,15 +159,6 @@ async def add_document(
         result = await kg_pipeline.run_async(text=content)
 
         counts = _count_extraction(kg_pipeline, result, datasource_id)
-
-        logger.info(
-            "add_document finished: datasource_id=%r, title=%r, "
-            "entities=%d, relationships=%d",
-            datasource_id,
-            title,
-            counts["entities"],
-            counts["relationships"],
-        )
 
         return {
             "status": "success",
@@ -176,12 +173,6 @@ async def add_document(
 
     except ValueError as exc:
         # Invalid datasource_id — schema not found
-        logger.warning(
-            "add_document rejected: datasource_id=%r, title=%r — %s",
-            datasource_id,
-            title,
-            exc,
-        )
         return {
             "status": "error",
             "title": title,
@@ -190,11 +181,6 @@ async def add_document(
 
     except Exception as exc:
         # Any pipeline error (Neo4j connection, LLM failure, etc.)
-        logger.exception(
-            "add_document failed: datasource_id=%r, title=%r",
-            datasource_id,
-            title,
-        )
         return {
             "status": "error",
             "title": title,

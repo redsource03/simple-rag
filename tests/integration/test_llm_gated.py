@@ -77,14 +77,17 @@ class TestAddDocumentSearchRoundTrip:
             "What does the Kickoff Milestone contain?"
         )
 
-        # Document identity, not wording: the retrieval results carry the
-        # ingested graph's entity names (the generated query returns
-        # entity_name and typed connections, never free-form extracted
-        # text). The library's default record formatter stringifies the
-        # whole record, so the ingested entity's name must appear in the
-        # result content.
+        # Document identity, not wording: every retrieval result row
+        # carries the parent document's title (the generated query's
+        # document_title field), so the ingested document's identity must
+        # appear in every result. The library's default record formatter
+        # stringifies the whole record, so the exact title is asserted in
+        # the content — never fuzzy extracted-text matching.
         results = search_result["results"]
         result_contents = [str(r["content"]) for r in results]
+        assert all(
+            _GATED_DOCUMENT_TITLE in content for content in result_contents
+        ), f"every result must reference the ingested document: {result_contents}"
         assert any(
             "Kickoff Milestone" in content for content in result_contents
         ), f"no result references the ingested Kickoff Milestone: {result_contents}"

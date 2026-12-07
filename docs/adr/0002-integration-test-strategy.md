@@ -2,7 +2,11 @@
 
 ## Status
 
-Accepted (2026-12-07)
+Accepted (2026-12-07). Amended (2026-12-08) after the code-review pass on
+PR #20: the obsolete `NEO4J_TEST_URI` compile-guard file was replaced by
+container-backed integration tests, and the unrequested logging pass on
+`add_document` was reverted (the extraction-count fix stays — the spec's
+nonzero-count assertion requires it).
 
 ## Context
 
@@ -80,16 +84,24 @@ and gate real LLM/embedding calls behind an environment variable.
   (`entities_count`, ...) that the library's `PipelineResult` does not have
   (it carries only `run_id` and the final components' results). The tool
   now reads the extraction stage's real result from the pipeline's
-  component store, excluding lexical-graph scaffold (Document/Chunk nodes
-  and FROM_DOCUMENT/FROM_CHUNK/NEXT_CHUNK edges). The unit tests were
-  updated to mock the real result shape, and a new gated test run caught
-  the APOC dependency (the writer falls back to `apoc.create.addLabels` on
-  Neo4j 5.23, matching docker-compose's `NEO4J_PLUGINS`), so the test
-  container enables the APOC plugin too.
+  component store — reached through a single documented accessor,
+  `_extraction_store` — excluding lexical-graph scaffold
+  (Document/Chunk nodes and FROM_DOCUMENT/FROM_CHUNK/NEXT_CHUNK edges).
+  The unit tests were updated to mock the real result shape, and a new
+  gated test run caught the APOC dependency (the writer falls back to
+  `apoc.create.addLabels` on Neo4j 5.23, matching docker-compose's
+  `NEO4J_PLUGINS`), so the test container enables the APOC plugin too.
 - The gated suite also confirmed `search()` returns record-string content
   (the library's default formatter stringifies the whole record); the
-  end-to-end test therefore asserts ingested entity names appear in the
-  result content rather than parsing structured fields.
+  end-to-end test therefore asserts the ingested document's title and
+  entity names appear in the result content rather than parsing structured
+  fields.
+- The old `NEO4J_TEST_URI` compile-guard test (a leftover of the rejected
+  `live`-marker approach) was rewritten as container-backed integration
+  tests (`tests/integration/test_retrieval_query_compiles.py`): the
+  generated tail is EXPLAIN-compiled against the production base shape and
+  accepted by `VectorCypherRetriever` construction, both against the
+  testcontainer — no manual server setup, no skipped-on-dev-machine guard.
 
 ## Open gap
 

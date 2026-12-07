@@ -15,6 +15,7 @@ empty graph and tests are deterministic and order-independent.
 
 import os
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any, Optional
 
 import pytest
@@ -24,8 +25,37 @@ from simple_rag.graph import driver as driver_module
 # version the development database actually runs.
 NEO4J_TEST_IMAGE = "neo4j:5.23.0"
 
-# Env vars redirected to the container (the single test seam).
-_NEO4J_ENV_VARS = ("NEO4J_URI", "NEO4J_DATABASE", "NEO4J_USERNAME", "NEO4J_PASSWORD")
+# Env vars redirected to the container (the single test seam), mapped to the
+# Neo4jConnection field each one carries.
+_NEO4J_ENV_VARS = {
+    "NEO4J_URI": "uri",
+    "NEO4J_DATABASE": "database",
+    "NEO4J_USERNAME": "username",
+    "NEO4J_PASSWORD": "password",
+}
+
+
+@dataclass(frozen=True)
+class Neo4jConnection:
+    """Connection details for the session testcontainer."""
+
+    uri: str
+    database: str
+    username: str
+    password: str
+
+    def driver(self) -> Any:
+        """A fresh driver connected directly to the container.
+
+        Independent of the production singleton so test setup and
+        assertions never depend on the code under test. The caller owns
+        the driver and must close it.
+        """
+        from neo4j import GraphDatabase
+
+        return GraphDatabase.driver(
+            self.uri, auth=(self.username, self.password)
+        )
 
 
 def _docker_available() -> bool:
@@ -90,40 +120,64 @@ def neo4j_container() -> Iterator[Any]:
 
 
 @pytest.fixture(scope="session")
-def neo4j_connection(neo4j_container: Any) -> dict[str, str]:
+def neo4j_connection(neo4j_container: Any) -> Neo4jConnection:
     """Connection details for the session container."""
-    return {
-        "uri": neo4j_container.get_connection_url(),
-        "database": "neo4j",
-        "username": neo4j_container.username,
-        "password": neo4j_container.password,
-    }
+    return Neo4jConnection(
+        uri=neo4j_container.get_connection_url(),
+        database="neo4j",
+        username=neo4j_container.username,
+        password=neo4j_container.password,
+    )
+
+
+def _connection_from(container: Any) -> Neo4jConnection:
+    """Neo4jConnection built straight from a container (session or function scope)."""
+    return Neo4jConnection(
+        uri=container.get_connection_url(),
+        database="neo4j",
+        username=container.username,
+        password=container.password,
+    )
+
+
+def _close_cached_driver() -> None:
+    """Close and clear the production driver singleton.
+
+    The cached driver is closed before the reference is dropped so its
+    pooled sockets never leak between tests; clearing the cache lets the
+    next test build a fresh driver against the redirected environment.
+    """
+    cached = driver_module._driver
+    if cached is not None:
+        driver_module._driver = None
+        try:
+            cached.close()
+        except Exception:  # pragma: no cover - best-effort teardown
+            pass
 
 
 @pytest.fixture(autouse=True)
 def redirect_neo4j_env(
-    neo4j_connection: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
+    neo4j_connection: Neo4jConnection, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
     """Point the production config at the container and reset the driver cache.
 
     Autouse for every test in this package: ``Neo4jConfig`` reads the
     environment at call time, so redirecting the variables is all it takes —
-    no production injection seam. The driver singleton is cleared before and
-    after each test so no connection to a previous (or the developer's own)
-    database leaks between tests.
+    no production injection seam. The driver singleton is closed and cleared
+    before and after each test so no connection to a previous (or the
+    developer's own) database leaks between tests.
     """
-    monkeypatch.setenv("NEO4J_URI", neo4j_connection["uri"])
-    monkeypatch.setenv("NEO4J_DATABASE", neo4j_connection["database"])
-    monkeypatch.setenv("NEO4J_USERNAME", neo4j_connection["username"])
-    monkeypatch.setenv("NEO4J_PASSWORD", neo4j_connection["password"])
+    for env_var, field in _NEO4J_ENV_VARS.items():
+        monkeypatch.setenv(env_var, getattr(neo4j_connection, field))
 
-    driver_module._driver = None
+    _close_cached_driver()
     try:
         yield
     finally:
         # The teardown also runs when the test body failed, so no connection
         # to the container leaks into the next test.
-        driver_module._driver = None
+        _close_cached_driver()
 
 
 @pytest.fixture(autouse=True)
@@ -140,12 +194,7 @@ def clean_graph(neo4j_container: Any) -> Iterator[None]:
 
 def _run_cleanup(container: Any) -> None:
     """Detach-delete every node in the container's database."""
-    from neo4j import GraphDatabase
-
-    driver = GraphDatabase.driver(
-        container.get_connection_url(),
-        auth=(container.username, container.password),
-    )
+    driver = _connection_from(container).driver()
     try:
         with driver.session(database="neo4j") as session:
             session.run("MATCH (n) DETACH DELETE n")
@@ -154,18 +203,13 @@ def _run_cleanup(container: Any) -> None:
 
 
 @pytest.fixture
-def graph_driver(neo4j_connection: dict[str, str]) -> Iterator[Any]:
+def graph_driver(neo4j_connection: Neo4jConnection) -> Iterator[Any]:
     """A driver connected directly to the container (for seeding/assertions).
 
     Independent of the production singleton so test setup never depends on
     the code under test.
     """
-    from neo4j import GraphDatabase
-
-    driver = GraphDatabase.driver(
-        neo4j_connection["uri"],
-        auth=(neo4j_connection["username"], neo4j_connection["password"]),
-    )
+    driver = neo4j_connection.driver()
     try:
         yield driver
     finally:
