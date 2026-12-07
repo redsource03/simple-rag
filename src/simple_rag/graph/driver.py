@@ -76,7 +76,7 @@ def ensure_all_indexes(
     # chunk_index is always created; one index per declared label, in sorted order.
     index_specs = [(_CHUNK_INDEX, "Chunk")]
     index_specs.extend(
-        (label.lower().replace(" ", "_").replace("-", "_") + "_index", label)
+        (f"{label.lower().replace(' ', '_').replace('-', '_')}_index", label)
         for label in sorted(indexed_labels)
     )
 
@@ -98,6 +98,6 @@ def ensure_all_indexes(
                         dimensions=provider_config.embedding_dimension,
                         similarity_fn="cosine",
                     )
-    except Exception as e:
+    except Exception:
         # Index creation is best-effort; don't block server startup.
-        logger.warning("Failed to ensure vector indexes: %s", e)
+        logger.warning("Failed to ensure vector indexes", exc_info=True)

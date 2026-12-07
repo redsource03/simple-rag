@@ -17,6 +17,9 @@ import yaml
 # __file__ is <repo>/src/simple_rag/schema_loader.py; parents[2] is <repo>.
 _DEFAULT_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / ".agents" / "schemas"
 
+# Keys every schema YAML must declare; 'indexes' is validated separately below.
+_REQUIRED_KEYS = {"node_types", "relationship_types", "patterns", "description"}
+
 
 def load_schema(
     datasource_id: Any,
@@ -51,26 +54,24 @@ def load_schema(
     if not isinstance(data, dict):
         return None
 
-    # Check for the base required keys (excluding indexes, which gets special validation below).
-    base_required = {"node_types", "relationship_types", "patterns", "description"}
-    if not base_required.issubset(data.keys()):
+    if not _REQUIRED_KEYS.issubset(data.keys()):
         return None
 
     result = dict(data)
     result["id"] = datasource_id
 
-    # Validate indexes: must be present and a list; every entry must be one
-    # of the schema's node types. Malformed declarations fail loudly.
+    # Validate indexes: must be present and a list of this schema's node
+    # types. Malformed declarations fail loudly at load time.
     if "indexes" not in result or not isinstance(result["indexes"], list):
         raise ValueError(
             f"Schema '{datasource_id}' is missing or has invalid 'indexes' key. "
             f"Expected a list of node types."
         )
     node_types = set(result["node_types"])
-    for idx in result["indexes"]:
-        if idx not in node_types:
+    for index in result["indexes"]:
+        if index not in node_types:
             raise ValueError(
-                f"Schema '{datasource_id}' has invalid index entry '{idx}'. "
+                f"Schema '{datasource_id}' has invalid index entry '{index}'. "
                 f"Must be one of: {sorted(node_types)}"
             )
 
