@@ -9,9 +9,13 @@ Covers:
 from unittest.mock import MagicMock, patch
 
 import pytest
-
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph import driver
+
+
+def _schema(schema_id: str, node_types: list[str], indexes: list[str]) -> dict:
+    """Build a minimal schema dict matching list_schemas output shape."""
+    return {"id": schema_id, "node_types": node_types, "indexes": indexes}
 
 # ---------------------------------------------------------------------------
 # _get_driver
@@ -117,12 +121,10 @@ class TestEnsureAllIndexes:
         """Creates chunk_index plus one index per unique schema-declared label."""
         with patch.object(driver, "list_schemas") as MockListSchemas, \
              patch.object(driver, "create_vector_index") as MockCreateIndex:
-            # Return two schemas with different labels (real list_schemas
-            # output shape includes node_types)
+            # Return two schemas with different labels
             MockListSchemas.return_value = [
-                {"id": "schema1", "node_types": ["System", "Component"],
-                 "indexes": ["System", "Component"]},
-                {"id": "schema2", "node_types": ["Paper"], "indexes": ["Paper"]},
+                _schema("schema1", ["System", "Component"], ["System", "Component"]),
+                _schema("schema2", ["Paper"], ["Paper"]),
             ]
 
             driver.ensure_all_indexes(self.mock_driver)
@@ -154,8 +156,8 @@ class TestEnsureAllIndexes:
              patch.object(driver, "create_vector_index") as MockCreateIndex:
             # Two schemas both declare "System"
             MockListSchemas.return_value = [
-                {"id": "schema1", "node_types": ["System"], "indexes": ["System"]},
-                {"id": "schema2", "node_types": ["System"], "indexes": ["System"]},
+                _schema("schema1", ["System"], ["System"]),
+                _schema("schema2", ["System"], ["System"]),
             ]
 
             driver.ensure_all_indexes(self.mock_driver)
@@ -174,24 +176,27 @@ class TestEnsureAllIndexes:
         with patch.object(driver, "list_schemas") as MockListSchemas, \
              patch.object(driver, "create_vector_index") as MockCreateIndex:
             MockListSchemas.return_value = [
-                {"id": "schema1", "node_types": ["System"], "indexes": ["System"]}
+                _schema("schema1", ["System"], ["System"])
             ]
 
             driver.ensure_all_indexes(self.mock_driver)
 
             MockCreateIndex.assert_not_called()
 
-    def test_ensure_all_indexes_handles_exception(self) -> None:
-        """Exceptions during index creation don't crash the app."""
+    def test_ensure_all_indexes_handles_exception(self, caplog) -> None:
+        """Exceptions during index creation don't crash the app; logs warning."""
         self.mock_session.run.side_effect = Exception("connection lost")
 
         with patch.object(driver, "list_schemas") as MockListSchemas:
             MockListSchemas.return_value = [
-                {"id": "schema1", "node_types": ["System"], "indexes": ["System"]}
+                _schema("schema1", ["System"], ["System"])
             ]
 
             # Should not raise — logs warning instead
-            driver.ensure_all_indexes(self.mock_driver)
+            with caplog.at_level("WARNING"):
+                driver.ensure_all_indexes(self.mock_driver)
+
+            assert "Failed to ensure vector indexes" in caplog.text
 
     def test_ensure_all_indexes_uses_provider_config_dimensions(self) -> None:
         """Uses embedding_dimension from ProviderConfig."""
@@ -208,7 +213,7 @@ class TestEnsureAllIndexes:
             MockProviderConfig.from_env.return_value = mock_provider
 
             MockListSchemas.return_value = [
-                {"id": "schema1", "node_types": ["System"], "indexes": ["System"]}
+                _schema("schema1", ["System"], ["System"])
             ]
 
             driver.ensure_all_indexes(self.mock_driver)
@@ -235,25 +240,29 @@ class TestEnsureAllIndexes:
         """A schema whose discovery dict lacks 'indexes' fails startup loudly."""
         with patch.object(driver, "list_schemas") as MockListSchemas, \
              patch.object(driver, "create_vector_index") as MockCreateIndex:
+            # Simulate list_schemas returning a schema without 'indexes' key
+            # (can't happen in production since load_schema validates, but
+            # tests the defensive path)
             MockListSchemas.return_value = [
                 {"id": "schema1", "node_types": ["System"]}
             ]
 
-            with pytest.raises(ValueError, match="missing or has invalid 'indexes' key"):
+            with pytest.raises(KeyError):
                 driver.ensure_all_indexes(self.mock_driver)
 
             # Fails before touching Neo4j
             MockCreateIndex.assert_not_called()
 
-    def test_ensure_all_indexes_raises_on_foreign_index_entry(self) -> None:
-        """A schema declaring an index entry outside its node_types fails loudly."""
+    def test_ensure_all_indexes_propagates_schema_validation_error(self) -> None:
+        """A ValueError from list_schemas (via load_schema validation) propagates."""
         with patch.object(driver, "list_schemas") as MockListSchemas, \
              patch.object(driver, "create_vector_index") as MockCreateIndex:
-            MockListSchemas.return_value = [
-                {"id": "schema1", "node_types": ["System"], "indexes": ["Z"]}
-            ]
+            MockListSchemas.side_effect = ValueError(
+                "Schema 'bad' has invalid index entry 'Z'. Must be one of: ['X', 'Y']"
+            )
 
-            with pytest.raises(ValueError, match="has invalid index entry 'Z'"):
+            with pytest.raises(ValueError, match="invalid index entry"):
                 driver.ensure_all_indexes(self.mock_driver)
 
+            # Fails before touching Neo4j
             MockCreateIndex.assert_not_called()

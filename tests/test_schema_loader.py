@@ -221,9 +221,10 @@ class TestListSchemas:
         ids = [s["id"] for s in schemas]
         assert "readme" not in ids
 
-    def test_list_schemas_skips_invalid_schema(self, caplog) -> None:
-        """A schema with invalid 'indexes' (ValueError from load_schema) is
-        skipped with a warning during discovery, not raised."""
+    def test_list_schemas_propagates_validation_error(self) -> None:
+        """A schema with invalid 'indexes' (ValueError from load_schema)
+        propagates the error — config errors must fail loudly, not be
+        silently skipped."""
         Path(self._schemas_dir).joinpath("bad.yaml").write_text(
             yaml.dump(
                 {
@@ -236,12 +237,8 @@ class TestListSchemas:
                 default_flow_style=False,
             )
         )
-        with caplog.at_level("WARNING"):
-            schemas = schema_loader.list_schemas(schemas_dir=self._schemas_dir)
-        ids = [s["id"] for s in schemas]
-        assert "bad" not in ids
-        assert "tech-architecture" in ids  # valid schemas still returned
-        assert "bad" in caplog.text
+        with pytest.raises(ValueError, match="has invalid index entry 'Z'"):
+            schema_loader.list_schemas(schemas_dir=self._schemas_dir)
 
 
 # ---------------------------------------------------------------------------

@@ -21,6 +21,7 @@ from simple_rag.graph.query_generator import (
     SchemaVocabulary,
     generate_retrieval_query,
 )
+from simple_rag.schema_loader import list_schemas
 
 pytestmark = pytest.mark.integration
 
@@ -30,27 +31,61 @@ _SEED_VOCABULARY = SchemaVocabulary(
     relationship_types=["CONTAINS", "DEPENDS_ON"],
 )
 
-# Index names created by driver_module.ensure_all_indexes.
-# For the test schemas, we expect chunk_index plus schema-declared indexes.
-_EXPECTED_INDEX_NAMES = [
-    "chunk_index",
-    "concept_index",
-    "paper_index",
-    "project_index",
-    "system_index",
-]
+
+def _expected_index_names() -> list[str]:
+    """Derive expected index names from the actual schemas on disk.
+
+    Instead of hardcoding names (which forces a test edit on every schema
+    change), this derives them from the schemas' 'indexes' declarations plus
+    the unconditional chunk_index.
+    """
+    schemas = list_schemas()
+    labels: set[str] = set()
+    for schema in schemas:
+        labels.update(schema["indexes"])
+
+    names = ["chunk_index"]
+    names.extend(
+        f"{label.lower().replace(' ', '_').replace('-', '_')}_index"
+        for label in sorted(labels)
+    )
+    return names
 
 
 def _index_names_on_server(graph_driver: Any) -> list[str]:
     """Names of the expected vector indexes present on the real server."""
+    expected = _expected_index_names()
     with graph_driver.session(database="neo4j") as session:
         result = session.run(
             "SHOW INDEXES YIELD name "
             "WHERE name IN $expected "
             "RETURN name",
-            expected=_EXPECTED_INDEX_NAMES,
+            expected=expected,
         )
         return sorted(record["name"] for record in result)
+
+
+def _index_similarity_functions(graph_driver: Any) -> dict[str, str]:
+    """Map each expected index name to its similarity function on the server.
+
+    Uses SHOW INDEXES to inspect the actual index options. Neo4j 5.x nests
+    the similarity function under ``options.indexConfig.vector.similarity_function``.
+    """
+    expected = _expected_index_names()
+    with graph_driver.session(database="neo4j") as session:
+        result = session.run(
+            "SHOW INDEXES YIELD name, type, options "
+            "WHERE name IN $expected AND type = 'VECTOR' "
+            "RETURN name, options",
+            expected=expected,
+        )
+        sims = {}
+        for record in result:
+            options = record["options"] or {}
+            index_config = options.get("indexConfig", {})
+            sim = index_config.get("vector.similarity_function", "")
+            sims[record["name"]] = sim
+        return sims
 
 
 class TestDriverSingleton:
@@ -86,18 +121,37 @@ class TestVectorIndexManagement:
         """ensure_all_indexes creates chunk_index and schema-declared indexes.
 
         Existence is verified via SHOW INDEXES on the real database — real
-        behavior, not mocks.
+        behavior, not mocks. Expected names are derived from the schemas
+        themselves, so a schema edit plus server restart requires no test
+        change.
         """
         driver_module.ensure_all_indexes(graph_driver)
 
-        assert _index_names_on_server(graph_driver) == _EXPECTED_INDEX_NAMES
+        expected = _expected_index_names()
+        assert _index_names_on_server(graph_driver) == expected
+
+    def test_ensure_all_indexes_uses_cosine_similarity(
+        self, graph_driver: Any
+    ) -> None:
+        """Every vector index uses cosine similarity (verified via SHOW INDEXES)."""
+        driver_module.ensure_all_indexes(graph_driver)
+
+        similarities = _index_similarity_functions(graph_driver)
+        expected = _expected_index_names()
+        for name in expected:
+            assert name in similarities, f"index '{name}' not found on server"
+            # Neo4j returns the similarity function in uppercase
+            assert similarities[name].lower() == "cosine", (
+                f"index '{name}' uses '{similarities[name]}' instead of cosine"
+            )
 
     def test_ensure_all_indexes_is_idempotent(self, graph_driver: Any) -> None:
         """A second run does not fail and does not duplicate indexes."""
         driver_module.ensure_all_indexes(graph_driver)
         driver_module.ensure_all_indexes(graph_driver)
 
-        assert _index_names_on_server(graph_driver) == _EXPECTED_INDEX_NAMES
+        expected = _expected_index_names()
+        assert _index_names_on_server(graph_driver) == expected
 
 
 class TestGeneratedQueryAgainstSeededGraph:

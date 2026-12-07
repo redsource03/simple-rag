@@ -73,25 +73,12 @@ def ensure_all_indexes(
     provider_config = ProviderConfig.from_env()
 
     # Collect deduplicated set of indexed labels across all schemas.
-    # Schema-level 'indexes' declarations are validated here (loudly) rather
-    # than via list_schemas(), which skips malformed schemas with a warning —
-    # a misconfigured schema must break startup, not degrade silently.
+    # Schema-level 'indexes' declarations are validated by load_schema()
+    # (called by list_schemas), so malformed schemas raise ValueError here
+    # and break startup loudly — never degrade silently.
     indexed_labels: set[str] = set()
     for schema in list_schemas(schemas_dir=schemas_dir):
-        indexes = schema.get("indexes")
-        if not isinstance(indexes, list):
-            raise ValueError(
-                f"Schema '{schema['id']}' is missing or has invalid 'indexes' key. "
-                f"Expected a list of node types."
-            )
-        node_types = set(schema["node_types"])
-        for index in indexes:
-            if index not in node_types:
-                raise ValueError(
-                    f"Schema '{schema['id']}' has invalid index entry '{index}'. "
-                    f"Must be one of: {sorted(node_types)}"
-                )
-        indexed_labels.update(indexes)
+        indexed_labels.update(schema["indexes"])
 
     # chunk_index is always created; one index per declared label, in sorted order.
     index_specs = [(_CHUNK_INDEX, "Chunk")]

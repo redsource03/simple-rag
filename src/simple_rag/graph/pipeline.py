@@ -13,14 +13,14 @@ from simple_rag.llm.factory import _get_embedder, _get_llm
 from simple_rag.schema_loader import build_pipeline_config
 
 # Default text splitter configuration
-_CHUNK_SIZE = 2800
-_CHUNK_OVERLAP = 400
+_DEFAULT_CHUNK_SIZE = 2800
+_DEFAULT_CHUNK_OVERLAP = 400
 
 
 def _get_kg_pipeline(
     datasource_id: str,
-    chunk_size: int = _CHUNK_SIZE,
-    chunk_overlap: int = _CHUNK_OVERLAP,
+    chunk_size: int = _DEFAULT_CHUNK_SIZE,
+    chunk_overlap: int = _DEFAULT_CHUNK_OVERLAP,
 ) -> SimpleKGPipeline:
     """Create a ``SimpleKGPipeline`` for the given datasource_id.
 
