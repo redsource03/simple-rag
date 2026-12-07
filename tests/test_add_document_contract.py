@@ -1,0 +1,210 @@
+"""Contract tests pinning the neo4j-graphrag internals ``add_document`` relies on.
+
+Issue #21: the library exposes no public API for per-component pipeline
+results (verified against 1.24.0 and the changelog through 1.24.0):
+``PipelineResult`` carries only ``run_id`` and the final components'
+results. ``add_document`` therefore reads the extraction stage's counts
+from the pipeline's component store via ``_extraction_store`` (the walk
+``SimpleKGPipeline.runner.pipeline.store``).
+
+These tests assert, against the *installed* library (not mocks), every
+assumption that walk makes:
+
+1. ``SimpleKGPipeline`` has a ``runner`` attribute (a ``PipelineRunner``)
+   whose ``pipeline`` attribute owns the store — so ``_extraction_store``
+   resolves on a real (unrun) pipeline instance.
+2. The store's key format is ``{run_id}:{task_name}`` (with an optional
+   ``:{suffix}``), via ``ResultStore.get_key``.
+3. The SimpleKGPipeline template names its extraction component
+   ``"extractor"`` — matching the tool's ``_EXTRACTOR_COMPONENT``.
+4. The lexical-graph scaffold vocabulary used to exclude ingestion nodes
+   from the entity count matches the library's constants:
+   ``Document`` / ``Chunk`` labels and ``FROM_DOCUMENT`` / ``FROM_CHUNK`` /
+   ``NEXT_CHUNK`` relationship types.
+
+If a library upgrade moves or renames any of these, the failing test names
+the exact assumption that broke; ``_count_extraction``'s best-effort
+warning then covers the runtime degradation until the tests (and the tool)
+are updated. The dependency pin ``neo4j-graphrag[openai] (>=1.24.0,<2.0.0)``
+in pyproject.toml is the outer guard.
+"""
+
+import inspect
+
+from neo4j_graphrag.experimental.pipeline.config.runner import PipelineRunner
+from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
+from neo4j_graphrag.experimental.pipeline.pipeline import Pipeline, PipelineResult
+from neo4j_graphrag.experimental.pipeline.stores import ResultStore
+from simple_rag.tools.add_document import (
+    _EXTRACTOR_COMPONENT,
+    _LEXICAL_NODE_LABELS,
+    _LEXICAL_RELATIONSHIP_TYPES,
+    _extraction_store,
+)
+
+
+def _bare_runner() -> PipelineRunner:
+    """Build a ``PipelineRunner`` from an empty definition.
+
+    No components means no LLM / embedder / driver requirements — the
+    contract under test is the attribute chain, not a runnable pipeline.
+    """
+    from neo4j_graphrag.experimental.pipeline.types.definitions import (
+        PipelineDefinition,
+    )
+
+    return PipelineRunner(PipelineDefinition(components=[], connections=[]))
+
+
+class TestStoreWalkContract:
+    """The ``runner.pipeline.store`` attribute chain the tool walks."""
+
+    def test_simple_kg_pipeline_sets_runner_on_construction(self) -> None:
+        """``SimpleKGPipeline.__init__`` assigns ``self.runner``.
+
+        The tool's accessor starts from this attribute; if the library
+        renames or drops it, this fails loudly instead of the tool
+        silently reporting zero counts.
+        """
+        init_source = inspect.getsource(SimpleKGPipeline.__init__)
+        assert "self.runner" in init_source, (
+            "SimpleKGPipeline no longer sets self.runner; the "
+            "_extraction_store walk in simple_rag.tools.add_document is stale"
+        )
+
+    def test_pipeline_runner_owns_pipeline_with_store(self) -> None:
+        """``PipelineRunner.pipeline`` is a ``Pipeline`` that has a store.
+
+        Built from an empty definition so no components (and thus no LLM /
+        driver requirements) are constructed — the contract is the
+        attribute chain, not a runnable pipeline.
+        """
+        runner = _bare_runner()
+        assert isinstance(runner.pipeline, Pipeline)
+        # The store exists on a freshly built pipeline.
+        assert hasattr(runner.pipeline, "store")
+
+    def test_extraction_store_accessor_resolves_on_real_pipeline(self) -> None:
+        """``_extraction_store`` returns the runner pipeline's store object.
+
+        Uses ``SimpleKGPipeline.__new__`` to skip the constructor (which
+        needs LLM/embedder config) while still exercising the real
+        attribute chain set up by ``PipelineRunner.__init__``.
+        """
+        pipeline = SimpleKGPipeline.__new__(SimpleKGPipeline)
+        pipeline.runner = _bare_runner()
+
+        store = _extraction_store(pipeline)
+        assert store is pipeline.runner.pipeline.store
+
+
+class TestStoreKeyFormatContract:
+    """The ``{run_id}:{component}`` key the tool reads from the store."""
+
+    def test_get_key_format(self) -> None:
+        """``ResultStore.get_key(run_id, task_name)`` is ``{run_id}:{task}``.
+
+        The tool builds this key by hand (``f"{result.run_id}:{component}"``);
+        if the library's format changes, this test catches the drift.
+        """
+        assert ResultStore.get_key("run-42", "extractor") == "run-42:extractor"
+
+    def test_get_key_suffix_format(self) -> None:
+        """Status keys append ``:{suffix}`` — the tool must not confuse them
+        with component results (it only reads the bare component key)."""
+        assert ResultStore.get_key("run-42", "extractor", "status") == (
+            "run-42:extractor:status"
+        )
+
+    def test_pipeline_result_carries_run_id_only(self) -> None:
+        """``PipelineResult`` has ``run_id`` (and the final ``result``), but
+        no per-component results — this is *why* the store walk exists.
+
+        If a future release adds public per-component access, this test
+        still passes (it checks the fields the tool reads), but the issue's
+        decision can be revisited: the tool could then drop the internals
+        walk entirely.
+        """
+        fields = getattr(PipelineResult, "__dataclass_fields__", None)
+        # PipelineResult is a pydantic BaseModel, not a dataclass.
+        model_fields = getattr(PipelineResult, "model_fields", None)
+        if fields is not None:
+            assert "run_id" in fields
+        else:
+            assert model_fields is not None, "PipelineResult has no discoverable fields"
+            assert "run_id" in model_fields
+            # The documented shape: only the final/leaf results are exposed.
+            assert "result" in model_fields
+
+
+class TestTemplateComponentContract:
+    """The extraction component's name in the SimpleKGPipeline template."""
+
+    def test_extractor_component_name_in_template(self) -> None:
+        """The SimpleKGPipeline template lists ``"extractor"`` as a component.
+
+        The tool reads ``{run_id}:extractor`` from the store; a renamed
+        component breaks the count silently at runtime, so the name is
+        pinned here against the template's own component list.
+        """
+        from neo4j_graphrag.experimental.pipeline.config.template_pipeline.simple_kg_builder import (
+            SimpleKGPipelineConfig,
+        )
+
+        components = SimpleKGPipelineConfig.COMPONENTS
+        assert _EXTRACTOR_COMPONENT in components, (
+            f"template components are {components!r}; the tool's "
+            f"_EXTRACTOR_COMPONENT={_EXTRACTOR_COMPONENT!r} is stale"
+        )
+
+
+class TestLexicalVocabularyContract:
+    """The scaffold labels/types excluded from the entity counts."""
+
+    def test_node_labels_match_library_constants(self) -> None:
+        """Document/Chunk labels match the library's lexical-graph defaults."""
+        from neo4j_graphrag.components.types import (
+            DEFAULT_CHUNK_NODE_LABEL,
+            DEFAULT_DOCUMENT_NODE_LABEL,
+        )
+
+        assert _LEXICAL_NODE_LABELS == {
+            DEFAULT_DOCUMENT_NODE_LABEL,
+            DEFAULT_CHUNK_NODE_LABEL,
+        }, (
+            "lexical node labels drifted from the library constants; "
+            "_count_extraction may now include ingestion scaffold as entities"
+        )
+
+    def test_relationship_types_match_library_constants(self) -> None:
+        """FROM_DOCUMENT/FROM_CHUNK/NEXT_CHUNK match the library's defaults."""
+        from neo4j_graphrag.components.types import (
+            DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE,
+            DEFAULT_NEXT_CHUNK_RELATIONSHIP_TYPE,
+            DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE,
+        )
+
+        assert _LEXICAL_RELATIONSHIP_TYPES == {
+            DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE,
+            DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE,
+            DEFAULT_NEXT_CHUNK_RELATIONSHIP_TYPE,
+        }, (
+            "lexical relationship types drifted from the library constants; "
+            "_count_extraction may now count scaffold wiring as relationships"
+        )
+
+    def test_lexical_config_defaults_use_pinned_vocabulary(self) -> None:
+        """``LexicalGraphConfig``'s defaults are the vocabulary the tool
+        excludes — i.e. a default-configured SimpleKGPipeline produces
+        exactly the scaffold the tool filters out."""
+        from neo4j_graphrag.components.types import LexicalGraphConfig
+
+        config = LexicalGraphConfig()
+        assert config.document_node_label in _LEXICAL_NODE_LABELS
+        assert config.chunk_node_label in _LEXICAL_NODE_LABELS
+        assert (
+            config.chunk_to_document_relationship_type
+            in _LEXICAL_RELATIONSHIP_TYPES
+        )
+        assert config.next_chunk_relationship_type in _LEXICAL_RELATIONSHIP_TYPES
+        assert config.node_to_chunk_relationship_type in _LEXICAL_RELATIONSHIP_TYPES

@@ -27,6 +27,11 @@ _mcp_server: Optional[FastMCP] = None
 # the library's lexical-graph label constants: nodes with these labels are
 # the ingestion scaffold (Document, Chunk), not extracted entities; edges of
 # these types are the scaffold's wiring, not extracted relationships.
+#
+# These constants mirror neo4j-graphrag internals (verified against
+# 1.24.0; the library exposes no public per-component results API). The
+# mirroring is pinned by contract tests in
+# tests/test_add_document_contract.py, which fail loudly on upgrade drift.
 _EXTRACTOR_COMPONENT = "extractor"
 _LEXICAL_NODE_LABELS = frozenset({"Document", "Chunk"})
 _LEXICAL_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK"})
@@ -45,7 +50,9 @@ def _extraction_store(pipeline: Any) -> Any:
     is a ``PipelineRunner`` whose ``pipeline`` attribute is the underlying
     ``Pipeline``, which owns the store. This accessor is the single place
     that walk is spelled out: a library upgrade that moves it breaks here
-    (and only here), not scattered through the tool's logic.
+    (and only here), not scattered through the tool's logic. The walk and
+    the key format are pinned against the installed library by the contract
+    tests in tests/test_add_document_contract.py (issue #21).
     """
     return pipeline.runner.pipeline.store
 
