@@ -160,8 +160,19 @@ async def add_document(
         # _get_kg_pipeline validates datasource_id via schema_loader internally
         kg_pipeline = _get_kg_pipeline(datasource_id)
 
-        # Run the knowledge graph pipeline on the text
-        result = await kg_pipeline.run_async(text=content)
+        # Run the knowledge graph pipeline on the text. The title is passed
+        # as document_metadata so the Document node carries it — the
+        # retrieval query surfaces doc.title as document_title. Tags are
+        # joined because the library's DocumentInfo metadata schema expects
+        # string values.
+        result = await kg_pipeline.run_async(
+            text=content,
+            document_metadata={
+                "title": title,
+                "source": source,
+                "tags": ", ".join(tags) if tags else None,
+            },
+        )
 
         counts = _count_extraction(kg_pipeline, result, datasource_id)
 

@@ -39,8 +39,14 @@ class TestAddDocumentSearchRoundTrip:
         Fail-loud: if Ollama is unreachable or extraction fails, the tool
         returns status=error and the surfaced error string fails the test.
         """
+        from simple_rag.graph import driver as driver_module
         from simple_rag.tools.add_document import add_document
         from simple_rag.tools.search import search
+
+        # Indexes are ensured once at MCP server startup in production; this
+        # test calls the tools directly, so it sets up the same precondition
+        # explicitly (idempotent — no-ops when indexes already exist).
+        driver_module.ensure_all_indexes(driver_module._get_driver())
 
         # --- Ingest through the real tool -------------------------------
         ingest_result = await add_document(
