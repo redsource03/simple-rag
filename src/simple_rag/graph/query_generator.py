@@ -20,7 +20,15 @@ logger = logging.getLogger(__name__)
 # Strict Cypher identifier pattern: letters, digits, underscore; must start
 # with a letter or underscore. Dunder-prefixed tokens (e.g. ``__Entity__``)
 # are rejected so schema files cannot smuggle library-internal labels in.
-_IDENTIFIER_PATTERN = re.compile(r"^(?!__)[A-Za-z_][A-Za-z0-9_]*$")
+# Validated with fullmatch so a trailing newline cannot slip through ($
+# matches just before a final newline in Python).
+_IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
+
+# Write-shape constants the pipeline (neo4j-graphrag 1.24.0 lexical graph)
+# writes; FROM_CHUNK is the edge tying an entity node back to its chunk, so
+# both UNION branches anchor entity traversal to the vector-matched node
+# through it.
+_NODE_TO_CHUNK_RELATIONSHIP_TYPE = "FROM_CHUNK"
 
 MIN_HOPS = 1
 MAX_HOPS = 4
@@ -61,7 +69,7 @@ def _validate_identifier(token: str, kind: str) -> str:
         QueryGenerationError: If the token is not a strict identifier
             (letters/digits/underscore, no dunder prefix).
     """
-    if not _IDENTIFIER_PATTERN.match(token):
+    if not isinstance(token, str) or not _IDENTIFIER_PATTERN.fullmatch(token):
         raise QueryGenerationError(
             f"Invalid {kind}: {token!r} is not a valid Cypher identifier "
             "(letters, digits, underscore; must not start with '__'). "
@@ -74,8 +82,9 @@ def _validate_identifiers(vocabulary: SchemaVocabulary) -> SchemaVocabulary:
     """Validate every token in the vocabulary.
 
     Raises:
-        QueryGenerationError: If either vocabulary list is empty or any
-            token fails identifier validation.
+        QueryGenerationError: If either vocabulary list is empty, is a scalar
+            (a bare string, which would splinter into characters), contains a
+            non-string token, or any token fails identifier validation.
     """
     if not vocabulary.node_types:
         raise QueryGenerationError(
@@ -91,6 +100,12 @@ def _validate_identifiers(vocabulary: SchemaVocabulary) -> SchemaVocabulary:
         (vocabulary.node_types, "node_type"),
         (vocabulary.relationship_types, "relationship_type"),
     ):
+        if isinstance(tokens, str):
+            raise QueryGenerationError(
+                f"Schema {kind} list is a bare string ({tokens!r}); expected a "
+                "sequence of identifier tokens. Refusing to splinter it into "
+                "characters."
+            )
         for token in tokens:
             _validate_identifier(token, kind)
     return vocabulary
@@ -153,10 +168,12 @@ def generate_retrieval_query(
          the matched chunk, with their neighbors (the historical shape;
          neighbors may carry any label, minus the base ``__Entity__`` from
          reported types).
-      2. Schema-typed branch: neighbors reached through the schema's
-         relationship types up to ``max_hops``, restricted to the schema's
-         node types on both endpoints — Document, Chunk and other
-         library-internal labels cannot be reported as typed neighbors.
+      2. Schema-typed branch: anchored to the matched chunk via
+         ``(src)-[:FROM_CHUNK]->(node)``, then neighbors reached through
+         the schema's relationship types up to ``max_hops``, restricted to
+         the schema's active node types on both endpoints — Document,
+         Chunk and other library-internal labels cannot be reported as
+         typed neighbors.
 
     Args:
         schema_vocabulary: The schema's node_types and relationship_types.
@@ -180,7 +197,12 @@ def generate_retrieval_query(
         if entity_types
         else vocabulary.node_types
     )
+    # Pipe-joined label alternation for Cypher's (e:(A|B)) label syntax.
     entity_label_alternation = "|".join(active_types)
+    # Quoted Cypher list of active entity labels: `['Task', 'Milestone']`.
+    # A pipe-joined string would never match any real label — labels are
+    # matched one by one, never as a literal alternation string.
+    entity_label_list = ", ".join(f"'{t}'" for t in active_types)
     rel_type_alternation = "|".join(vocabulary.relationship_types)
 
     logger.debug(
@@ -195,7 +217,7 @@ def generate_retrieval_query(
 CALL () {{
 OPTIONAL MATCH (node)-[:FROM_DOCUMENT]->(doc:Document)
 
-OPTIONAL MATCH (e)-[:FROM_CHUNK]->(node)
+OPTIONAL MATCH (e)-[:{_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)
 WHERE e:({entity_label_alternation})
 
 OPTIONAL MATCH path = (e)-[:{rel_type_alternation}*1..{safe_hops}]-(neighbor)
@@ -218,11 +240,11 @@ RETURN node.text AS chunk_text,
 UNION
 
 MATCH (node)
+MATCH (src)-[:{_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)
 MATCH path = (src)-[:{rel_type_alternation}*1..{safe_hops}]-(neighbor)
 WHERE neighbor <> node
-  AND src <> node
-  AND any(l IN labels(src) WHERE l IN ['{entity_label_alternation}'])
-  AND any(l IN labels(neighbor) WHERE l IN ['{entity_label_alternation}'])
+  AND any(l IN labels(src) WHERE l IN [{entity_label_list}])
+  AND any(l IN labels(neighbor) WHERE l IN [{entity_label_list}])
 
 WITH node, score,
      {_COLLECT_CONNECTIONS}

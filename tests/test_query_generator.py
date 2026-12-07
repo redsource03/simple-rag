@@ -134,6 +134,27 @@ class TestIdentifierValidation:
         with pytest.raises(QueryGenerationError, match="BAD-REL"):
             generate_retrieval_query(schema_vocabulary=vocab)
 
+    def test_trailing_newline_token_rejected(self) -> None:
+        """'$' matches before a trailing newline; validation uses fullmatch
+        so 'Task\\n' cannot slip through."""
+        vocab = SchemaVocabulary(node_types=["Task\n"], relationship_types=["CONTAINS"])
+        with pytest.raises(QueryGenerationError):
+            generate_retrieval_query(schema_vocabulary=vocab)
+
+    def test_non_string_token_rejected_with_generation_error(self) -> None:
+        """A non-string token (e.g. an int from malformed YAML) raises
+        QueryGenerationError, not a raw TypeError."""
+        vocab = SchemaVocabulary(node_types=[123], relationship_types=["CONTAINS"])  # type: ignore[list-item]
+        with pytest.raises(QueryGenerationError):
+            generate_retrieval_query(schema_vocabulary=vocab)
+
+    def test_string_as_vocabulary_rejected(self) -> None:
+        """A bare-string node_types would splinter into characters under
+        list(); it must be rejected, not traversed as single-char labels."""
+        vocab = SchemaVocabulary(node_types="Task", relationship_types=["CONTAINS"])
+        with pytest.raises(QueryGenerationError, match="bare string"):
+            generate_retrieval_query(schema_vocabulary=vocab)
+
 
 class TestEmptyVocabulary:
     def test_empty_node_types_rejected(self) -> None:
@@ -186,10 +207,26 @@ class TestNeighborRestriction:
         self, vocabulary: SchemaVocabulary
     ) -> None:
         """The schema-typed UNION branch restricts both endpoints to the
-        schema's node types (Spec: neighbors restricted to schema node types)."""
+        schema's node types as a quoted label list — a pipe-joined string
+        like 'Task|Milestone' would never match any real label."""
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
-        assert "any(l IN labels(neighbor) WHERE l IN ['Task|Milestone'])" in query
-        assert "any(l IN labels(src) WHERE l IN ['Task|Milestone'])" in query
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" in query
+        assert "any(l IN labels(src) WHERE l IN ['Task', 'Milestone'])" in query
+
+    def test_typed_branch_never_matches_pipe_joined_string(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        """Regression: the broken form l IN ['Task|Milestone'] must not return."""
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "['Task|Milestone']" not in query
+
+    def test_typed_branch_is_anchored_to_matched_chunk(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        """The schema-typed branch anchors src to the vector-matched node via
+        FROM_CHUNK, so it never scans the whole graph (Critical-2 regression)."""
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "MATCH (src)-[:FROM_CHUNK]->(node)" in query
 
     def test_narrowed_entity_types_narrow_the_restriction(
         self, vocabulary: SchemaVocabulary
@@ -198,7 +235,7 @@ class TestNeighborRestriction:
             schema_vocabulary=vocabulary, entity_types=["Task"]
         )
         assert "any(l IN labels(neighbor) WHERE l IN ['Task'])" in query
-        assert "any(l IN labels(neighbor) WHERE l IN ['Task|Milestone'])" not in query
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" not in query
 
     def test_document_branch_keeps_unrestricted_neighbors(
         self, vocabulary: SchemaVocabulary
