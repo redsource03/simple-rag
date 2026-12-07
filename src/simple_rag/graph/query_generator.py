@@ -156,16 +156,9 @@ def generate_retrieval_query(
     entity_label_alternation = "|".join(vocabulary.node_types)
     rel_type_alternation = "|".join(vocabulary.relationship_types)
 
-    if entity_types is None or len(entity_types) == 0:
-        entity_filter = ""
-        logger.debug(
-            "Generating retrieval query for datasource_id=%r with no entity_types filter",
-            datasource_id,
-        )
-    else:
+    if entity_types:
         validated_types = _validate_entity_types(vocabulary, entity_types)
         entity_label_alternation = "|".join(validated_types)
-        entity_filter = f" AND e:({entity_label_alternation})"
 
     logger.debug(
         "Generating retrieval query for datasource_id=%r: node_types=%s, "
@@ -180,7 +173,7 @@ def generate_retrieval_query(
 OPTIONAL MATCH (node)-[:FROM_DOCUMENT]->(doc:Document)
 
 OPTIONAL MATCH (e)-[:FROM_CHUNK]->(node)
-WHERE e:({entity_label_alternation}){entity_filter}
+WHERE e:({entity_label_alternation})
 
 OPTIONAL MATCH path = (e)-[:{rel_type_alternation}*1..{safe_hops}]-(neighbor)
 WHERE neighbor <> e

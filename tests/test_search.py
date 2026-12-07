@@ -30,16 +30,8 @@ def _make_mock_search_response(items: list[dict]) -> MagicMock:
     return mock_resp
 
 
-def _patch_retriever(mock_retriever: MagicMock) -> MagicMock:
-    """Patch driver, embedder, and VectorCypherRetriever; return the class mock."""
-    return patch(
-        "simple_rag.tools.search.VectorCypherRetriever",
-        return_value=mock_retriever,
-    )
-
-
 def _search(**kwargs):
-    """Run the search tool with driver/embedder/retriever/pipeline patched out."""
+    """Run the search tool with all external dependencies patched out."""
     from simple_rag.tools.search import search
 
     mock_retriever = MagicMock()
@@ -54,7 +46,10 @@ def _search(**kwargs):
     ), patch(
         "simple_rag.tools.search._get_kg_pipeline",
         return_value=MagicMock(),
-    ), _patch_retriever(mock_retriever) as mock_class:
+    ), patch(
+        "simple_rag.tools.search.VectorCypherRetriever",
+        return_value=mock_retriever,
+    ) as mock_class:
         result = asyncio.run(search(**kwargs))
 
     return result, mock_retriever, mock_class
