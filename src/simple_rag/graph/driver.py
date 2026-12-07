@@ -68,32 +68,27 @@ def ensure_all_indexes(
     neo4j_config = Neo4jConfig.from_env()
     provider_config = ProviderConfig.from_env()
 
-    # Load all schemas and collect deduplicated set of indexed labels.
-    schemas = list_schemas(schemas_dir=schemas_dir)
-    indexed_labels = set()
-    for schema in schemas:
+    # Collect deduplicated set of indexed labels across all schemas.
+    indexed_labels: set[str] = set()
+    for schema in list_schemas(schemas_dir=schemas_dir):
         indexed_labels.update(schema.get("indexes", []))
 
-    # Build the list of indexes to create.
-    indexes_to_create = [{"name": _CHUNK_INDEX, "label": "Chunk"}]
-    for label in sorted(indexed_labels):
-        # Convert label to lowercase snake_case for index name.
-        index_name = label.lower().replace(" ", "_").replace("-", "_") + "_index"
-        indexes_to_create.append({"name": index_name, "label": label})
+    # chunk_index is always created; one index per declared label, in sorted order.
+    index_specs = [(_CHUNK_INDEX, "Chunk")]
+    index_specs.extend(
+        (label.lower().replace(" ", "_").replace("-", "_") + "_index", label)
+        for label in sorted(indexed_labels)
+    )
 
     try:
         with driver.session(database=neo4j_config.database) as session:
-            for index_config in indexes_to_create:
-                index_name = index_config["name"]
-                label = index_config["label"]
-
-                # Check if index already exists.
-                result = session.run(
-                    "SHOW INDEXES WHERE name = $index_name",
-                    index_name=index_name,
+            for index_name, label in index_specs:
+                existing_indexes = list(
+                    session.run(
+                        "SHOW INDEXES WHERE name = $index_name",
+                        index_name=index_name,
+                    )
                 )
-                existing_indexes = list(result)
-
                 if not existing_indexes:
                     create_vector_index(
                         driver,
@@ -105,5 +100,4 @@ def ensure_all_indexes(
                     )
     except Exception as e:
         # Index creation is best-effort; don't block server startup.
-        # Log as warning so operators can see what went wrong.
-        logger.warning(f"Failed to ensure vector indexes: {e}")
+        logger.warning("Failed to ensure vector indexes: %s", e)
