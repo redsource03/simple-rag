@@ -37,8 +37,9 @@ def _make_mock_pipeline(
     relationship edges, plus the lexical-graph scaffold (one Document, one
     Chunk, and their wiring edges) that counting must exclude.
 
-    The store is reached via ``pipeline.runner.pipeline.store`` (the same
-    walk the tool performs), so the mock sets that attribute chain directly.
+    The store is reached through the tool's ``_extraction_store`` accessor
+    (``pipeline.runner.pipeline.store``), so the mock sets that attribute
+    chain directly.
     """
     run_id = "test-run-id"
 
@@ -256,9 +257,7 @@ class TestCountExtraction:
 
         assert counts == {"entities": 0, "relationships": 0}
 
-    def test_count_failure_is_logged_with_context(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_count_failure_is_logged_with_context(self, caplog: pytest.LogCaptureFixture) -> None:
         """The swallowed store failure is logged with request context, so a
         library upgrade that changes the store shape is diagnosable instead
         of silently reporting zero entities forever."""
@@ -275,7 +274,15 @@ class TestCountExtraction:
             "expected the exception traceback to be logged"
         )
 
+    def test_extraction_store_accessor_walks_to_component_store(self) -> None:
+        """The accessor is the single place the store walk is spelled out."""
+        from simple_rag.tools.add_document import _extraction_store
 
+        store = MagicMock()
+        pipeline = MagicMock()
+        pipeline.runner.pipeline.store = store
+
+        assert _extraction_store(pipeline) is store
 
 
 # ---------------------------------------------------------------------------
