@@ -104,11 +104,21 @@ async def search(
             }
     """
     try:
+        logger.info(
+            "search started: datasource_id=%r, max_hops=%d, top_k=%d, limit=%d",
+            datasource_id,
+            max_hops,
+            top_k,
+            limit,
+        )
+
         # Get driver and embedder
         driver = _get_driver()
         embedder = _get_embedder()
 
-        # Build the per-schema retrieval query from the schema's vocabulary
+        # Build the per-schema retrieval query from the schema's vocabulary.
+        # The generator clamps max_hops to [1, 4]; mirror the same clamp so the
+        # reported filters match the query that actually runs.
         vocabulary = _resolve_vocabulary(datasource_id)
         retrieval_query = generate_retrieval_query(
             schema_vocabulary=vocabulary,
@@ -116,6 +126,7 @@ async def search(
             max_hops=max_hops,
             entity_types=entity_types,
         )
+        effective_max_hops = max(1, min(int(max_hops), 4))
 
         # Use datasource_id for schema-aware indexing if provided
         index_name = "chunk_index"
@@ -155,14 +166,20 @@ async def search(
             "filters": {
                 "query_text": query,
                 "entity_types": entity_types,
-                "max_hops": max_hops,
+                "max_hops": effective_max_hops,
                 "top_k": top_k,
                 "limit": limit,
             },
         }
 
     except Exception as exc:
-        logger.exception("search failed")
+        logger.exception(
+            "search failed: datasource_id=%r, max_hops=%d, top_k=%d, limit=%d",
+            datasource_id,
+            max_hops,
+            top_k,
+            limit,
+        )
         return {
             "status": "error",
             "results": [],

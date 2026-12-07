@@ -14,7 +14,10 @@ Covers:
 """
 
 import asyncio
+import logging
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 
 def _make_mock_search_response(items: list[dict]) -> MagicMock:
@@ -250,6 +253,14 @@ class TestSearchPlumbing:
         assert result["filters"]["top_k"] == 7
         assert result["filters"]["limit"] == 30
 
+    def test_search_filters_report_clamped_max_hops(self) -> None:
+        """Reported max_hops matches the query that ran, not the request:
+        an out-of-range request is reported at its clamped value."""
+        result, _, mock_class = _search(query="test q", max_hops=5)
+
+        assert result["filters"]["max_hops"] == 4
+        assert "1..4" in _retriever_query(mock_class)
+
 
 # ---------------------------------------------------------------------------
 # Error handling
@@ -289,3 +300,31 @@ class TestSearchError:
         assert result["results"] == []
         assert result["total_count"] == 0
         assert "does-not-exist" in result["error"]
+
+    def test_search_failure_is_logged_with_request_context(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The failure log carries request context (datasource_id, params)
+        so failures are attributable in a shared MCP server log."""
+        from simple_rag.tools.search import search
+
+        mock_retriever = MagicMock()
+        mock_retriever.search = MagicMock(side_effect=RuntimeError("Neo4j timeout"))
+
+        with caplog.at_level(logging.ERROR, logger="simple_rag.tools.search"), patch(
+            "simple_rag.tools.search._get_driver",
+            return_value=MagicMock(),
+        ), patch(
+            "simple_rag.tools.search._get_embedder",
+            return_value=MagicMock(),
+        ), patch(
+            "simple_rag.tools.search.VectorCypherRetriever",
+            return_value=mock_retriever,
+        ):
+            asyncio.run(search(query="test", datasource_id="project-plan", max_hops=9))
+
+        error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert error_records, "expected an error log for the failed search"
+        record = error_records[0]
+        assert "project-plan" in record.getMessage()
+        assert record.exc_info is not None, "expected the exception traceback to be logged"
