@@ -9,18 +9,19 @@ Covers:
  - Per-schema query generation (schema vocabulary reaches the retriever)
  - max_hops clamping (1, 2, 4, 5→4)
  - Default schema fallback when datasource_id is absent
- - datasource_id passed to pipeline
+ - Retriever constructor signature contract (positional-arg dependency)
  - Error handling (structured error dict)
 """
 
 import asyncio
 import logging
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 
-def _make_mock_search_response(items: list[dict]) -> MagicMock:
+def _make_mock_search_response(items: list[dict[str, Any]]) -> MagicMock:
     """Create a mock search response with items."""
     mock_resp = MagicMock()
     mock_items = []
@@ -33,7 +34,7 @@ def _make_mock_search_response(items: list[dict]) -> MagicMock:
     return mock_resp
 
 
-def _search(**kwargs):
+def _search(**kwargs: Any) -> tuple[Any, MagicMock, MagicMock]:
     """Run the search tool with all external dependencies patched out."""
     from simple_rag.tools.search import search
 
@@ -47,9 +48,6 @@ def _search(**kwargs):
         "simple_rag.tools.search._get_embedder",
         return_value=MagicMock(),
     ), patch(
-        "simple_rag.tools.search._get_kg_pipeline",
-        return_value=MagicMock(),
-    ), patch(
         "simple_rag.tools.search.VectorCypherRetriever",
         return_value=mock_retriever,
     ) as mock_class:
@@ -61,9 +59,53 @@ def _search(**kwargs):
 def _retriever_query(mock_class: MagicMock) -> str:
     """Extract the retrieval query from the VectorCypherRetriever constructor call.
 
-    retrieval_query is the 3rd positional arg to VectorCypherRetriever.
+    The query is located by keyword (retrieval_query=), so the helper does
+    not depend on the constructor's positional-argument order; the expected
+    positional signature is asserted separately.
     """
-    return mock_class.call_args.args[2]
+    args, kwargs = mock_class.call_args
+    if "retrieval_query" in kwargs:
+        query: Any = kwargs["retrieval_query"]
+        return str(query)
+    assert len(args) >= 3, (
+        "expected the retrieval query as the third positional argument "
+        f"(driver, index_name, retrieval_query); got args={args}"
+    )
+    return str(args[2])
+
+
+class TestRetrieverConstructorContract:
+    def test_retriever_called_with_expected_positional_signature(
+        self,
+    ) -> None:
+        """_retriever_query's positional fallback is only valid while the
+        library calls match VectorCypherRetriever(driver, index_name,
+        retrieval_query, embedder); this test fails loudly if that changes."""
+        import inspect
+
+        from neo4j_graphrag.retrievers import VectorCypherRetriever
+
+        params = list(inspect.signature(VectorCypherRetriever.__init__).parameters)
+        assert params[:5] == [
+            "self",
+            "driver",
+            "index_name",
+            "retrieval_query",
+            "embedder",
+        ]
+
+    def test_search_calls_retriever_with_query_as_third_positional(
+        self,
+    ) -> None:
+        """The search tool itself passes (driver, index_name, query, embedder)
+        positionally, matching the library's constructor order."""
+        _, _, mock_class = _search(query="test")
+        args, kwargs = mock_class.call_args
+        assert len(args) == 4
+        assert not kwargs
+        assert isinstance(args[0], MagicMock)  # driver
+        assert args[1] == "chunk_index"  # index name
+        assert isinstance(args[2], str) and args[2]  # retrieval query
 
 
 # ---------------------------------------------------------------------------
@@ -208,30 +250,6 @@ class TestSearchHopClamping:
 
 
 class TestSearchPlumbing:
-    def test_search_with_datasource_id(self) -> None:
-        """datasource_id is passed to _get_kg_pipeline."""
-        mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=_make_mock_search_response([]))
-
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ), patch(
-            "simple_rag.tools.search._get_kg_pipeline",
-            return_value=MagicMock(),
-        ) as mock_pipeline:
-            from simple_rag.tools.search import search
-
-            asyncio.run(search(query="test", datasource_id="tech-architecture"))
-
-        mock_pipeline.assert_called_once_with("tech-architecture")
-
     def test_search_with_top_k(self) -> None:
         """top_k is passed to the retriever."""
         _, mock_retriever, _ = _search(query="test", top_k=10)

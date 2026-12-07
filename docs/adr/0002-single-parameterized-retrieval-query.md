@@ -37,10 +37,16 @@ vocabulary (node_types, relationship_types only; patterns are never used for
 query construction). The generator:
 
 - targets the ingestion pipeline's actual write shape (FROM_DOCUMENT /
-  FROM_CHUNK / schema-typed entities);
+  FROM_CHUNK / schema-typed entities): the document branch keeps its
+  historical unrestricted neighbor traversal, UNIONed with a schema-typed
+  branch that restricts both endpoints (source and neighbor) to the schema's
+  node types via one quantified relationship, so Document/Chunk nodes cannot
+  masquerade as typed neighbors;
 - validates every interpolated token as a strict Cypher identifier and
   refuses to build a query from an empty vocabulary;
-- clamps neighbor traversal to 1..max_hops hops, max_hops clamped to [1, 4];
+- clamps neighbor traversal to 1..max_hops hops, max_hops clamped to
+  [MIN_HOPS, MAX_HOPS] (the generator's exported constants are the single
+  source; the search tool reports the same clamped value);
 - drops Community/PART_OF/HAS_ENTITY/RELATES_TO traversal and
   community_summary from results.
 
@@ -61,8 +67,10 @@ the suite instead of silently nulling every graph-augmented field.
   fresh from vocabulary, so drift is impossible.
 - Vocabulary tokens are interpolated only after strict identifier validation,
   so a malicious or malformed schema file cannot inject Cypher.
-- The generator is a pure function (no driver, no I/O), so it is testable
-  without Neo4j.
+- The generator is a pure function (no driver, no I/O, no global state) —
+  vocabulary in, query text out — so it is testable without Neo4j. It emits
+  only debug/warning log lines about its own generation decisions (never
+  request context); request-context logging lives in the search tool.
 - Community summaries are no longer produced or searched; if a future schema
   wants summary retrieval, it earns its own traversal.
 

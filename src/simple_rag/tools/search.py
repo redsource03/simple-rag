@@ -17,14 +17,18 @@ from fastmcp import FastMCP
 from neo4j_graphrag.retrievers import VectorCypherRetriever
 
 from simple_rag.graph.driver import _get_driver
-from simple_rag.graph.pipeline import _get_kg_pipeline
-from simple_rag.graph.query_generator import SchemaVocabulary, generate_retrieval_query
+from simple_rag.graph.query_generator import (
+    SchemaVocabulary,
+    effective_max_hops,
+    generate_retrieval_query,
+)
 from simple_rag.llm.factory import _get_embedder
 from simple_rag.schema_loader import load_schema
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_SCHEMA_ID = "default"
+_DEFAULT_CHUNK_INDEX_NAME = "chunk_index"
 
 _mcp_server: Optional[FastMCP] = None
 
@@ -117,27 +121,20 @@ async def search(
         embedder = _get_embedder()
 
         # Build the per-schema retrieval query from the schema's vocabulary.
-        # The generator clamps max_hops to [1, 4]; mirror the same clamp so the
+        # effective_max_hops() is the generator's own clamp helper, so the
         # reported filters match the query that actually runs.
         vocabulary = _resolve_vocabulary(datasource_id)
         retrieval_query = generate_retrieval_query(
             schema_vocabulary=vocabulary,
-            datasource_id=datasource_id,
             max_hops=max_hops,
             entity_types=entity_types,
         )
-        effective_max_hops = max(1, min(int(max_hops), 4))
-
-        # Use datasource_id for schema-aware indexing if provided
-        index_name = "chunk_index"
-        if datasource_id is not None:
-            # Validate datasource exists via schema_loader (no-op for now)
-            _get_kg_pipeline(datasource_id)  # noqa: F841
+        effective = effective_max_hops(max_hops)
 
         # Create the retriever
         retriever = VectorCypherRetriever(
             driver,
-            index_name,
+            _DEFAULT_CHUNK_INDEX_NAME,
             retrieval_query,
             embedder,
         )
@@ -166,7 +163,7 @@ async def search(
             "filters": {
                 "query_text": query,
                 "entity_types": entity_types,
-                "max_hops": effective_max_hops,
+                "max_hops": effective,
                 "top_k": top_k,
                 "limit": limit,
             },

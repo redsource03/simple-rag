@@ -3,35 +3,41 @@ generator seam.
 
 Covers:
  - Per-schema variation (vocabularies differ → queries differ)
- - max_hops clamping to [1, 4]
+ - max_hops clamping to [MIN_HOPS, MAX_HOPS]
  - Identifier validation failures (injection-resistant)
  - Empty-vocabulary rejection
  - entity_types validation, warning-and-passthrough for unknown labels
+ - Neighbor restriction to schema node types (Spec: typed-neighbor branch)
+
+The shared vocabulary fixture lives in tests/conftest.py so this suite and
+the write-shape contract suite cannot drift apart.
 """
 
 import logging
 
 import pytest
 from simple_rag.graph.query_generator import (
+    MAX_HOPS,
+    MIN_HOPS,
     QueryGenerationError,
     SchemaVocabulary,
+    effective_max_hops,
     generate_retrieval_query,
-)
-
-_VOCABULARY = SchemaVocabulary(
-    node_types=["Task", "Milestone"],
-    relationship_types=["CONTAINS", "DEPENDS_ON"],
 )
 
 
 class TestPerSchemaVariation:
-    def test_query_embeds_schema_node_types_as_label_alternation(self) -> None:
-        query = generate_retrieval_query(schema_vocabulary=_VOCABULARY)
+    def test_query_embeds_schema_node_types_as_label_alternation(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "Task" in query
         assert "Milestone" in query
 
-    def test_query_embeds_schema_relationship_types_as_alternation(self) -> None:
-        query = generate_retrieval_query(schema_vocabulary=_VOCABULARY)
+    def test_query_embeds_schema_relationship_types_as_alternation(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "CONTAINS|DEPENDS_ON" in query
 
     def test_different_vocabularies_produce_different_queries(self) -> None:
@@ -39,36 +45,45 @@ class TestPerSchemaVariation:
             node_types=["Paper", "Author"],
             relationship_types=["CITES", "WRITES"],
         )
-        project = _VOCABULARY
+        project = SchemaVocabulary(
+            node_types=["Task", "Milestone"],
+            relationship_types=["CONTAINS", "DEPENDS_ON"],
+        )
         q_research = generate_retrieval_query(schema_vocabulary=research)
         q_project = generate_retrieval_query(schema_vocabulary=project)
         assert q_research != q_project
         assert "CITES|WRITES" in q_research
         assert "CONTAINS|DEPENDS_ON" in q_project
 
-    def test_ignores_patterns_key_when_vocab_supplied(self) -> None:
-        """Only relationship_types drive traversal; the vocabulary tuple has
-        no patterns field at all — extra schema keys are simply unused."""
-        query = generate_retrieval_query(schema_vocabulary=_VOCABULARY)
-        assert "CONTAINS|DEPENDS_ON" in query
-
 
 class TestHopClamping:
     @pytest.mark.parametrize(
         ("requested", "expected"),
-        [
-            (1, "1..1"),
-            (2, "1..2"),
-            (4, "1..4"),
-            (5, "1..4"),  # clamped to max
-            (0, "1..1"),  # clamped to min
-            (-3, "1..1"),  # clamped to min
-        ],
+        [(-5, MIN_HOPS), (0, MIN_HOPS), (1, "1..1"), (2, "1..2"), (MAX_HOPS, "1..4"), (99, "1..4")],
     )
-    def test_max_hops_clamped_to_one_through_four(self, requested: int, expected: str) -> None:
-        query = generate_retrieval_query(schema_vocabulary=_VOCABULARY, max_hops=requested)
-        assert f"*1..{expected[2:]}" in query or expected in query
-        assert f"1..{expected.split('..')[1]}" in query
+    def test_clamped_to_bounds(self, requested: int, expected: object) -> None:
+        vocab = SchemaVocabulary(node_types=["A"], relationship_types=["R"])
+        query = generate_retrieval_query(schema_vocabulary=vocab, max_hops=requested)
+        if isinstance(expected, int):
+            # Clamped to MIN_HOPS: the lower bound of the quantified range.
+            assert f"*{MIN_HOPS}..{MIN_HOPS}" in query
+        else:
+            assert f"*{expected}" in query
+
+    def test_effective_max_hops_matches_generator_constants(self) -> None:
+        """The public clamp helper agrees with the query it reports on."""
+        assert effective_max_hops(-5) == MIN_HOPS
+        assert effective_max_hops(0) == MIN_HOPS
+        assert effective_max_hops(1) == 1
+        assert effective_max_hops(2) == 2
+        assert effective_max_hops(MAX_HOPS) == MAX_HOPS
+        assert effective_max_hops(99) == MAX_HOPS
+
+        query = generate_retrieval_query(
+            schema_vocabulary=SchemaVocabulary(node_types=["A"], relationship_types=["R"]),
+            max_hops=99,
+        )
+        assert f"*{MIN_HOPS}..{effective_max_hops(99)}" in query
 
 
 class TestIdentifierValidation:
@@ -107,10 +122,10 @@ class TestIdentifierValidation:
         with pytest.raises(QueryGenerationError):
             generate_retrieval_query(schema_vocabulary=vocab)
 
-    def test_invalid_entity_type_rejected(self) -> None:
+    def test_invalid_entity_type_rejected(self, vocabulary: SchemaVocabulary) -> None:
         with pytest.raises(QueryGenerationError):
             generate_retrieval_query(
-                schema_vocabulary=_VOCABULARY,
+                schema_vocabulary=vocabulary,
                 entity_types=["Task", "Bad; DROP"],
             )
 
@@ -133,18 +148,18 @@ class TestEmptyVocabulary:
 
 
 class TestEntityTypesFilter:
-    def test_known_entity_types_narrow_label_alternation(self) -> None:
-        query = generate_retrieval_query(
-            schema_vocabulary=_VOCABULARY, entity_types=["Task"]
-        )
+    def test_known_entity_types_narrow_label_alternation(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary, entity_types=["Task"])
         assert "Task" in query
 
     def test_unknown_entity_type_warns_and_passes_through(
-        self, caplog: pytest.LogCaptureFixture
+        self, vocabulary: SchemaVocabulary, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.WARNING, logger="simple_rag.graph.query_generator"):
             query = generate_retrieval_query(
-                schema_vocabulary=_VOCABULARY,
+                schema_vocabulary=vocabulary,
                 entity_types=["Task", "Nonexistent"],
             )
         assert "Nonexistent" in query
@@ -152,22 +167,44 @@ class TestEntityTypesFilter:
         assert warnings, "expected a warning for the unknown entity_type"
         assert any("Nonexistent" in r.getMessage() for r in warnings)
 
-    def test_none_entity_types_produces_no_filter(self) -> None:
-        query = generate_retrieval_query(schema_vocabulary=_VOCABULARY, entity_types=None)
+    def test_none_entity_types_produces_no_filter(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary, entity_types=None)
         # No narrowing: both schema labels remain in the alternation
         assert "Task|Milestone" in query
 
-    def test_empty_entity_types_produces_no_filter(self) -> None:
-        query = generate_retrieval_query(schema_vocabulary=_VOCABULARY, entity_types=[])
+    def test_empty_entity_types_produces_no_filter(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary, entity_types=[])
         assert "Task|Milestone" in query
 
 
-class TestDataSourceIdLogging:
-    def test_datasource_id_is_logged_not_interpolated(self, caplog: pytest.LogCaptureFixture) -> None:
-        with caplog.at_level(logging.DEBUG, logger="simple_rag.graph.query_generator"):
-            query = generate_retrieval_query(
-                schema_vocabulary=_VOCABULARY, datasource_id="tech-architecture"
-            )
-        # datasource_id appears in logs only, never in the generated query
-        assert any("tech-architecture" in r.getMessage() for r in caplog.records)
-        assert "tech-architecture" not in query
+class TestNeighborRestriction:
+    def test_typed_branch_restricts_neighbor_and_source_labels(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        """The schema-typed UNION branch restricts both endpoints to the
+        schema's node types (Spec: neighbors restricted to schema node types)."""
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task|Milestone'])" in query
+        assert "any(l IN labels(src) WHERE l IN ['Task|Milestone'])" in query
+
+    def test_narrowed_entity_types_narrow_the_restriction(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary, entity_types=["Task"]
+        )
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task'])" in query
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task|Milestone'])" not in query
+
+    def test_document_branch_keeps_unrestricted_neighbors(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        """The document branch's neighbor traversal keeps its historical,
+        unrestricted shape (neighbor <> e only)."""
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "OPTIONAL MATCH path = (e)-[:CONTAINS|DEPENDS_ON*1..2]-(neighbor)" in query
+        assert "WHERE neighbor <> e" in query

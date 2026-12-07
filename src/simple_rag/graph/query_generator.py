@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 # are rejected so schema files cannot smuggle library-internal labels in.
 _IDENTIFIER_PATTERN = re.compile(r"^(?!__)[A-Za-z_][A-Za-z0-9_]*$")
 
-_MIN_HOPS = 1
-_MAX_HOPS = 4
+MIN_HOPS = 1
+MAX_HOPS = 4
 
 
 class QueryGenerationError(ValueError):
@@ -48,13 +48,9 @@ def _validate_identifier(token: str, kind: str) -> str:
         The validated token, unchanged.
 
     Raises:
-        QueryGenerationError: If the token is empty or not a strict
-            identifier (letters/digits/underscore, no dunder prefix).
+        QueryGenerationError: If the token is not a strict identifier
+            (letters/digits/underscore, no dunder prefix).
     """
-    if not token or not isinstance(token, str):
-        raise QueryGenerationError(
-            f"Invalid {kind}: {token!r} is not a non-empty string."
-        )
     if not _IDENTIFIER_PATTERN.match(token):
         raise QueryGenerationError(
             f"Invalid {kind}: {token!r} is not a valid Cypher identifier "
@@ -89,8 +85,17 @@ def _validate_identifiers(vocabulary: SchemaVocabulary) -> SchemaVocabulary:
 
 
 def _clamp_hops(max_hops: int) -> int:
-    """Clamp max_hops to [1, 4] to prevent runaway traversals."""
-    return max(_MIN_HOPS, min(int(max_hops), _MAX_HOPS))
+    """Clamp max_hops to [MIN_HOPS, MAX_HOPS] to prevent runaway traversals."""
+    return max(MIN_HOPS, min(int(max_hops), MAX_HOPS))
+
+
+def effective_max_hops(max_hops: int) -> int:
+    """The hop depth the generated query will actually use.
+
+    Single source of truth: the search tool reports this value so the
+    ``filters`` it returns always match the traversal that runs.
+    """
+    return _clamp_hops(max_hops)
 
 
 def _validate_entity_types(
@@ -123,7 +128,6 @@ def _validate_entity_types(
 def generate_retrieval_query(
     *,
     schema_vocabulary: SchemaVocabulary,
-    datasource_id: Optional[str] = None,
     max_hops: int = 2,
     entity_types: Optional[Sequence[str]] = None,
 ) -> str:
@@ -131,14 +135,26 @@ def generate_retrieval_query(
 
     The returned string is a ``retrieval_query`` for VectorCypherRetriever.
     The vector search base query binds the matched chunk node as ``node``
-    with a ``score`` field.
+    with a ``score`` field; the retrieval query is appended to it.
+
+    The query is a CALL subquery unioning two branches with the same RETURN
+    shape (``chunk_text``, ``document_title``, ``entity_name``,
+    ``entity_type``, ``entity_description``, ``connections``, ``score``),
+    followed by ``ORDER BY score DESC LIMIT $limit`` (the historical row cap,
+    applied once to the whole result):
+
+      1. Document branch: the parent Document and the entities attached to
+         the matched chunk, with their neighbors (the historical shape;
+         neighbors may carry any label, minus the base ``__Entity__`` from
+         reported types).
+      2. Schema-typed branch: neighbors reached through the schema's
+         relationship types up to ``max_hops``, restricted to the schema's
+         node types on both endpoints — Document, Chunk and other
+         library-internal labels cannot be reported as typed neighbors.
 
     Args:
         schema_vocabulary: The schema's node_types and relationship_types.
-        datasource_id: Data source whose schema is selected; used for
-            logging only. If absent, the caller's fallback to the
-            ``default`` schema applies.
-        max_hops: Neighbor traversal depth, clamped to [1, 4].
+        max_hops: Neighbor traversal depth, clamped to [MIN_HOPS, MAX_HOPS].
         entity_types: Optional entity label filter applied to the entities
             attached to the matched chunk. Unknown labels are logged as
             warnings but passed through unchanged.
@@ -161,15 +177,15 @@ def generate_retrieval_query(
         entity_label_alternation = "|".join(validated_types)
 
     logger.debug(
-        "Generating retrieval query for datasource_id=%r: node_types=%s, "
-        "relationship_types=%s, max_hops=%d",
-        datasource_id,
+        "Generating retrieval query: node_types=%s, relationship_types=%s, "
+        "max_hops=%d",
         list(vocabulary.node_types),
         list(vocabulary.relationship_types),
         safe_hops,
     )
 
     return f"""
+CALL () {{
 OPTIONAL MATCH (node)-[:FROM_DOCUMENT]->(doc:Document)
 
 OPTIONAL MATCH (e)-[:FROM_CHUNK]->(node)
@@ -195,6 +211,34 @@ RETURN node.text AS chunk_text,
        e.description AS entity_description,
        connections,
        score
+
+UNION
+
+MATCH (node)
+MATCH path = (src)-[:{rel_type_alternation}*1..{safe_hops}]-(neighbor)
+WHERE neighbor <> node
+  AND src <> node
+  AND any(l IN labels(src) WHERE l IN ['{entity_label_alternation}'])
+  AND any(l IN labels(neighbor) WHERE l IN ['{entity_label_alternation}'])
+
+WITH node, score,
+     collect(DISTINCT {{
+         name: neighbor.name,
+         type: [l IN labels(neighbor) WHERE l <> "__Entity__"][0],
+         hops: length(path)
+     }}) AS raw_connections
+
+WITH node, score,
+     [c IN raw_connections WHERE c.name IS NOT NULL] AS connections
+
+RETURN node.text AS chunk_text,
+       NULL AS document_title,
+       NULL AS entity_name,
+       NULL AS entity_type,
+       NULL AS entity_description,
+       connections,
+       score
+}}
 ORDER BY score DESC
 LIMIT $limit
 """

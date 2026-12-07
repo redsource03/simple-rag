@@ -15,78 +15,152 @@ From neo4j_graphrag.schema:
     BASE_ENTITY_LABEL == "__Entity__"
 """
 
-from neo4j_graphrag.components.types import (  # type: ignore[import-untyped]
+import pytest
+from neo4j_graphrag.components.types import (
+    DEFAULT_CHUNK_NODE_LABEL,
     DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE,
     DEFAULT_DOCUMENT_NODE_LABEL,
     DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE,
 )
 from neo4j_graphrag.schema import BASE_ENTITY_LABEL
-from simple_rag.graph.query_generator import SchemaVocabulary, generate_retrieval_query
-
-_VOCABULARY = SchemaVocabulary(
-    node_types=["Task", "Milestone"],
-    relationship_types=["CONTAINS", "DEPENDS_ON"],
+from simple_rag.graph.query_generator import (
+    SchemaVocabulary,
+    generate_retrieval_query,
 )
 
 
-def _generated_query() -> str:
-    return generate_retrieval_query(
-        schema_vocabulary=_VOCABULARY, datasource_id="project-plan"
-    )
+@pytest.fixture
+def generated_query(vocabulary: SchemaVocabulary) -> str:
+    return generate_retrieval_query(schema_vocabulary=vocabulary)
 
 
-class TestDocumentChunkWriteShape:
-    def test_query_traverses_chunk_to_document_relationship(self) -> None:
-        """The generated query uses the library's chunk→document relationship type."""
-        query = _generated_query()
-        assert f"-[:{DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE}]->" in query
+class TestWriteShapeConstants:
+    def test_library_constants_unchanged(self) -> None:
+        """The write-shape constants the query targets are still the defaults.
 
-    def test_query_matches_document_node_label(self) -> None:
-        """The generated query matches the library's document node label."""
-        query = _generated_query()
-        assert f":{DEFAULT_DOCUMENT_NODE_LABEL}" in query
+        If a library upgrade renames or changes any of these, this suite
+        fails here rather than silently producing null graph fields.
+        """
+        assert DEFAULT_DOCUMENT_NODE_LABEL == "Document"
+        assert DEFAULT_CHUNK_NODE_LABEL == "Chunk"
+        assert DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE == "FROM_DOCUMENT"
+        assert DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE == "FROM_CHUNK"
+        assert BASE_ENTITY_LABEL == "__Entity__"
 
-    def test_query_traverses_entity_to_chunk_relationship(self) -> None:
-        """The generated query uses the library's node→chunk relationship type."""
-        query = _generated_query()
-        assert f"-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->" in query
 
-    def test_query_matches_chunk_node_label(self) -> None:
-        """The matched vector-search node is the library's chunk node label."""
-        # The retriever binds the matched node as `node`; FROM_CHUNK points at it.
-        query = _generated_query()
-        assert (
-            f"(e)-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)" in query
+class TestGeneratedQueryTargetsWriteShape:
+    def test_query_traverses_chunk_to_document_relationship(
+        self, generated_query: str
+    ) -> None:
+        assert f"-[:{DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE}]->" in generated_query
+
+    def test_query_matches_document_node_label(self, generated_query: str) -> None:
+        assert f":{DEFAULT_DOCUMENT_NODE_LABEL}" in generated_query
+
+    def test_query_traverses_entity_to_chunk_relationship(
+        self, generated_query: str
+    ) -> None:
+        assert f"-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->" in generated_query
+
+    def test_query_matches_chunk_node_label(self, generated_query: str) -> None:
+        """The matched vector-search node is the library's chunk node label.
+
+        The retriever binds the matched node as ``node``; FROM_CHUNK points
+        at it. The query itself never names chunk labels (the base query's
+        index does), but the base-query contract is pinned by
+        TestWriteShapeConstants above.
+        """
+        assert f"(e)-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)" in (
+            generated_query
         )
+        # The Chunk label the base query matches is a library constant —
+        # assert the contract value here so a rename fails loudly.
+        assert DEFAULT_CHUNK_NODE_LABEL == "Chunk"
 
 
 class TestEntityWriteShape:
-    def test_query_never_requires_base_entity_label_in_traversal(self) -> None:
-        """The pipeline labels entities with schema types + __Entity__; the query
-        selects schema labels only and strips __Entity__ from reported types."""
-        query = _generated_query()
-        # __Entity__ appears only in the type-stripping expressions, never as
-        # a traversal label requirement like (:__Entity__) in a MATCH.
-        assert f"(:{BASE_ENTITY_LABEL})" not in query
-        assert BASE_ENTITY_LABEL.strip("_") in query  # "__Entity__" used in labels() filter
+    def test_query_never_requires_base_entity_label_in_traversal(
+        self, generated_query: str
+    ) -> None:
+        """__Entity__ never appears as a traversal label requirement."""
+        assert f"(:{BASE_ENTITY_LABEL})" not in generated_query
 
-    def test_query_reports_entity_type_without_base_label(self) -> None:
-        """The reported entity_type filters out the base __Entity__ label."""
-        query = _generated_query()
-        assert "NOT" in query and BASE_ENTITY_LABEL in query
+    def test_query_strips_base_entity_label_from_entity_type(
+        self, generated_query: str
+    ) -> None:
+        """The reported entity_type strips __Entity__ via the exact expression.
+
+        A substring check like ``BASE_ENTITY_LABEL.strip("_") in query``
+        asserts the word "Entity" (nearly always true); assert the exact
+        generated expression instead.
+        """
+        assert (
+            f'[l IN labels(e) WHERE l <> "{BASE_ENTITY_LABEL}"][0] AS entity_type'
+            in generated_query
+        )
+
+    def test_query_strips_base_entity_label_from_neighbor_type(
+        self, generated_query: str
+    ) -> None:
+        """Neighbor types reported in connections strip __Entity__ exactly."""
+        assert f'[l IN labels(neighbor) WHERE l <> "{BASE_ENTITY_LABEL}"][0]' in (
+            generated_query
+        )
+
+    def test_entity_type_filter_keeps_exact_rejection_expression(self) -> None:
+        """With entity_types narrowed, the exact expression is still pinned."""
+        query = generate_retrieval_query(
+            schema_vocabulary=SchemaVocabulary(
+                node_types=["Task", "Milestone"],
+                relationship_types=["CONTAINS", "DEPENDS_ON"],
+            ),
+            entity_types=["Task"],
+        )
+        assert (
+            f'[l IN labels(e) WHERE l <> "{BASE_ENTITY_LABEL}"][0] AS entity_type'
+            in query
+        )
 
 
 class TestSchemaVocabularyInQuery:
-    def test_query_traverses_schema_node_type_labels(self) -> None:
-        query = _generated_query()
-        assert "Task" in query and "Milestone" in query
+    def test_query_traverses_schema_node_type_labels(
+        self, generated_query: str
+    ) -> None:
+        assert "Task" in generated_query
+        assert "Milestone" in generated_query
 
-    def test_query_traverses_schema_relationship_type_alternation(self) -> None:
-        query = _generated_query()
-        assert "CONTAINS" in query and "DEPENDS_ON" in query
+    def test_query_traverses_schema_relationship_type_alternation(
+        self, generated_query: str
+    ) -> None:
+        assert "CONTAINS|DEPENDS_ON" in generated_query
 
-    def test_query_has_no_legacy_shapes(self) -> None:
+    def test_query_has_no_legacy_shapes(self, generated_query: str) -> None:
         """The pipeline writes none of the legacy shapes; they must not reappear."""
-        query = _generated_query()
         for legacy in ("PART_OF", "HAS_ENTITY", "IN_COMMUNITY", "RELATES_TO", "Community"):
-            assert legacy not in query
+            assert legacy not in generated_query
+
+
+class TestNeighborRestriction:
+    def test_typed_neighbors_are_restricted_to_schema_node_types(
+        self, generated_query: str
+    ) -> None:
+        """The schema-typed branch restricts neighbor labels to the schema's
+        node types, so Document/Chunk nodes cannot be reported as typed
+        neighbors (Spec: neighbors restricted to schema node types)."""
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task|Milestone'])" in (
+            generated_query
+        )
+        assert "any(l IN labels(src) WHERE l IN ['Task|Milestone'])" in (
+            generated_query
+        )
+
+    def test_entity_type_filter_narrows_the_restriction(self) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=SchemaVocabulary(
+                node_types=["Task", "Milestone"],
+                relationship_types=["CONTAINS", "DEPENDS_ON"],
+            ),
+            entity_types=["Task"],
+        )
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task'])" in query
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task|Milestone'])" not in query
