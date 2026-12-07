@@ -98,6 +98,7 @@ def ensure_all_indexes(
                         dimensions=provider_config.embedding_dimension,
                         similarity_fn="cosine",
                     )
+                    logger.info("Created vector index '%s'", index_name)
     except Exception:
         # Index creation is best-effort; don't block server startup.
         logger.warning("Failed to ensure vector indexes", exc_info=True)

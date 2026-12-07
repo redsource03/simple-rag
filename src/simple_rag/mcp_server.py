@@ -29,7 +29,7 @@ def create_mcp_server(config: AppConfig) -> FastMCP:
     # miss; connectivity errors are caught and logged as warnings inside
     # ensure_all_indexes() so the server still boots.
     ensure_all_indexes(_get_driver())
-    logger.info("Vector indexes ensured at startup")
+    logger.info("Startup index check complete")
 
     server = FastMCP(
         name=config.mcp.server_name,

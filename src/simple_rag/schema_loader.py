@@ -8,10 +8,13 @@ Predefined YAML is the source of truth. The LLM (ADK agent) picks the
 datasource_id; it never invents schemas.
 """
 
+import logging
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 # Default location for predefined schemas (repo root / .agents/schemas).
 # __file__ is <repo>/src/simple_rag/schema_loader.py; parents[2] is <repo>.
@@ -94,8 +97,10 @@ def list_schemas(schemas_dir: str | None | Path = None) -> list[dict[str, Any]]:
 
     schemas: list[dict[str, Any]] = []
     for path in sorted(schemas_dir.glob("*.yaml")):
-        schema = load_schema(path.stem, schemas_dir=str(schemas_dir))
-        if schema is not None:
+        try:
+            schema = load_schema(path.stem, schemas_dir=str(schemas_dir))
+            if schema is None:
+                continue
             schemas.append({
                 "id": schema["id"],
                 "description": schema["description"],
@@ -103,6 +108,12 @@ def list_schemas(schemas_dir: str | None | Path = None) -> list[dict[str, Any]]:
                 "relationship_types": schema["relationship_types"],
                 "indexes": schema["indexes"],
             })
+        except Exception as exc:
+            # One malformed schema must not crash discovery (e.g. invalid
+            # 'indexes' raising ValueError) — skip it, but never silently.
+            logger.warning(
+                "Skipping malformed schema '%s': %s", path.stem, exc
+            )
     return schemas
 
 
