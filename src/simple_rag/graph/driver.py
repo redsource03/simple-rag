@@ -64,14 +64,34 @@ def ensure_all_indexes(
         - Configuration errors (missing/invalid indexes) propagate loudly.
         - Connectivity errors are caught and logged as warnings; server still boots.
         - Uses ``SHOW INDEXES`` to check existence (works across Neo4j 4.x/5.x).
+
+    Raises:
+        ValueError: If a discovered schema declares a missing or invalid
+            ``indexes`` list (entry not among the schema's node types).
     """
     neo4j_config = Neo4jConfig.from_env()
     provider_config = ProviderConfig.from_env()
 
     # Collect deduplicated set of indexed labels across all schemas.
+    # Schema-level 'indexes' declarations are validated here (loudly) rather
+    # than via list_schemas(), which skips malformed schemas with a warning —
+    # a misconfigured schema must break startup, not degrade silently.
     indexed_labels: set[str] = set()
     for schema in list_schemas(schemas_dir=schemas_dir):
-        indexed_labels.update(schema.get("indexes", []))
+        indexes = schema.get("indexes")
+        if not isinstance(indexes, list):
+            raise ValueError(
+                f"Schema '{schema['id']}' is missing or has invalid 'indexes' key. "
+                f"Expected a list of node types."
+            )
+        node_types = set(schema["node_types"])
+        for index in indexes:
+            if index not in node_types:
+                raise ValueError(
+                    f"Schema '{schema['id']}' has invalid index entry '{index}'. "
+                    f"Must be one of: {sorted(node_types)}"
+                )
+        indexed_labels.update(indexes)
 
     # chunk_index is always created; one index per declared label, in sorted order.
     index_specs = [(_CHUNK_INDEX, "Chunk")]
@@ -99,6 +119,8 @@ def ensure_all_indexes(
                         similarity_fn="cosine",
                     )
                     logger.info("Created vector index '%s'", index_name)
+                else:
+                    logger.debug("Vector index '%s' already exists", index_name)
     except Exception:
         # Index creation is best-effort; don't block server startup.
         logger.warning("Failed to ensure vector indexes", exc_info=True)
