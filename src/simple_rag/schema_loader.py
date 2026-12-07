@@ -61,18 +61,17 @@ def load_schema(
 
     # Validate indexes: must be present and a list; every entry must be one
     # of the schema's node types. Malformed declarations fail loudly.
-    invalid_indexes_message = (
-        f"Schema '{datasource_id}' is missing or has invalid 'indexes' key. "
-        f"Expected a list of node types."
-    )
     if "indexes" not in result or not isinstance(result["indexes"], list):
-        raise ValueError(invalid_indexes_message)
-    node_types_set = set(result["node_types"])
+        raise ValueError(
+            f"Schema '{datasource_id}' is missing or has invalid 'indexes' key. "
+            f"Expected a list of node types."
+        )
+    node_types = set(result["node_types"])
     for idx in result["indexes"]:
-        if idx not in node_types_set:
+        if idx not in node_types:
             raise ValueError(
                 f"Schema '{datasource_id}' has invalid index entry '{idx}'. "
-                f"Must be one of: {sorted(node_types_set)}"
+                f"Must be one of: {sorted(node_types)}"
             )
 
     return result
