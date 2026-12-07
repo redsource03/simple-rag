@@ -1,7 +1,9 @@
 """Tests for simple_rag.tools.add_document MCP tool.
 
 Covers:
-- Success path with mocked pipeline result
+- Success path with mocked pipeline result (counts read from the
+  pipeline's component store, matching the real PipelineResult shape)
+- Extraction counting excludes lexical-graph scaffold nodes/edges
 - Invalid datasource_id error (ValueError from schema_loader)
 - Pipeline error handling (exception propagation)
 - Tags/source default handling
@@ -15,17 +17,52 @@ from unittest.mock import AsyncMock, MagicMock, patch
 # ---------------------------------------------------------------------------
 
 
-def _make_mock_pipeline_result(
-    entities_count: int = 5,
-    relationships_count: int = 8,
-    communities_count: int = 2,
-) -> MagicMock:
-    """Create a mock pipeline run result with entity/relationship/community counts."""
+def _make_mock_pipeline(
+    entities: int = 5,
+    relationships: int = 8,
+) -> tuple[MagicMock, MagicMock]:
+    """Create a mock (pipeline, result) pair shaped like the real library.
+
+    The real ``PipelineResult`` carries only ``run_id`` and the final
+    components' results; per-stage results live in the pipeline's component
+    store keyed ``{run_id}:{stage}``. The mock reproduces that: an extractor
+    result with *entities* entity nodes and *relationships* schema
+    relationship edges, plus the lexical-graph scaffold (one Document, one
+    Chunk, and their wiring edges) that counting must exclude.
+    """
+    run_id = "test-run-id"
+
+    nodes = [
+        {"id": "doc-1", "label": "Document", "properties": {}},
+        {"id": "chunk-1", "label": "Chunk", "properties": {}},
+    ]
+    nodes += [
+        {"id": f"entity-{i}", "label": "Task", "properties": {"name": f"Entity {i}"}}
+        for i in range(entities)
+    ]
+    rels = [
+        {"type": "FROM_DOCUMENT", "start_node_id": "chunk-1", "end_node_id": "doc-1"},
+        {"type": "FROM_CHUNK", "start_node_id": "entity-0", "end_node_id": "chunk-1"},
+    ]
+    rels += [
+        {"type": "CONTAINS", "start_node_id": "entity-0", "end_node_id": "entity-1"}
+        for _ in range(relationships)
+    ]
+
+    store = MagicMock()
+    store.all.return_value = {
+        f"{run_id}:extractor": {"nodes": nodes, "relationships": rels},
+        f"{run_id}:writer:status": "SUCCESS",
+    }
+
     result = MagicMock()
-    result.entities_count = entities_count
-    result.relationships_count = relationships_count
-    result.communities_count = communities_count
-    return result
+    result.run_id = run_id
+    result.result = {"resolver": {"number_of_nodes_to_resolve": 0}}
+
+    pipeline = MagicMock()
+    pipeline.runner.pipeline.store = store
+
+    return pipeline, result
 
 
 # ---------------------------------------------------------------------------
@@ -38,12 +75,7 @@ class TestAddDocumentSuccess:
         """Success path returns status='success' with entity/relationship counts."""
         from simple_rag.tools.add_document import add_document
 
-        mock_result = _make_mock_pipeline_result(
-            entities_count=5,
-            relationships_count=8,
-            communities_count=2,
-        )
-        mock_pipeline = MagicMock()
+        mock_pipeline, mock_result = _make_mock_pipeline(entities=5, relationships=8)
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
         with patch(
@@ -63,7 +95,8 @@ class TestAddDocumentSuccess:
         assert result["status"] == "success"
         assert result["entities_extracted"] == 5
         assert result["relationships_extracted"] == 8
-        assert result["communities_found"] == 2
+        # Community detection is not part of the pipeline template.
+        assert result["communities_found"] == 0
         assert result["source"] == "https://example.com"
         assert result["tags"] == ["test"]
         assert result["title"] == "Test Doc"
@@ -72,8 +105,7 @@ class TestAddDocumentSuccess:
         """Pipeline is called with the document content via run_async(text=...)."""
         from simple_rag.tools.add_document import add_document
 
-        mock_result = _make_mock_pipeline_result()
-        mock_pipeline = MagicMock()
+        mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
         with patch(
@@ -94,8 +126,7 @@ class TestAddDocumentSuccess:
         """When tags is None, the result defaults to an empty list."""
         from simple_rag.tools.add_document import add_document
 
-        mock_result = _make_mock_pipeline_result()
-        mock_pipeline = MagicMock()
+        mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
         with patch(
@@ -117,8 +148,7 @@ class TestAddDocumentSuccess:
         """When source is None, it remains None in the result."""
         from simple_rag.tools.add_document import add_document
 
-        mock_result = _make_mock_pipeline_result()
-        mock_pipeline = MagicMock()
+        mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
         with patch(
@@ -135,6 +165,69 @@ class TestAddDocumentSuccess:
             )
 
         assert result["source"] is None
+
+
+# ---------------------------------------------------------------------------
+# Extraction counting (lexical scaffold excluded)
+# ---------------------------------------------------------------------------
+
+
+class TestCountExtraction:
+    def test_counts_exclude_lexical_scaffold(self) -> None:
+        """Document/Chunk nodes and FROM_DOCUMENT/FROM_CHUNK/NEXT_CHUNK edges
+        are ingestion scaffold, not extraction output."""
+        from simple_rag.tools.add_document import _count_extraction
+
+        pipeline = MagicMock()
+        pipeline.runner.pipeline.store.all.return_value = {
+            "run-1:extractor": {
+                "nodes": [
+                    {"label": "Document", "properties": {}},
+                    {"label": "Chunk", "properties": {}},
+                    {"label": "Task", "properties": {"name": "A"}},
+                    {"label": "Risk", "properties": {"name": "B"}},
+                ],
+                "relationships": [
+                    {"type": "FROM_DOCUMENT"},
+                    {"type": "FROM_CHUNK"},
+                    {"type": "NEXT_CHUNK"},
+                    {"type": "CONTAINS"},
+                    {"type": "THREATENS"},
+                ],
+            }
+        }
+        result = MagicMock()
+        result.run_id = "run-1"
+
+        counts = _count_extraction(pipeline, result)
+
+        assert counts == {"entities": 2, "relationships": 2, "communities": 0}
+
+    def test_counts_are_zero_when_extractor_result_missing(self) -> None:
+        """A store without the extractor stage yields zero counts (not an error)."""
+        from simple_rag.tools.add_document import _count_extraction
+
+        pipeline = MagicMock()
+        pipeline.runner.pipeline.store.all.return_value = {}
+        result = MagicMock()
+        result.run_id = "run-1"
+
+        counts = _count_extraction(pipeline, result)
+
+        assert counts == {"entities": 0, "relationships": 0, "communities": 0}
+
+    def test_count_failure_does_not_break_tool(self) -> None:
+        """An unreachable component store yields zeros instead of raising."""
+        from simple_rag.tools.add_document import _count_extraction
+
+        pipeline = MagicMock()
+        pipeline.runner.pipeline.store.all.side_effect = RuntimeError("store gone")
+        result = MagicMock()
+        result.run_id = "run-1"
+
+        counts = _count_extraction(pipeline, result)
+
+        assert counts == {"entities": 0, "relationships": 0, "communities": 0}
 
 
 # ---------------------------------------------------------------------------
@@ -248,8 +341,7 @@ class TestAddDocumentDatasourceSelection:
         """_get_kg_pipeline is called with the correct datasource_id."""
         from simple_rag.tools.add_document import add_document
 
-        mock_result = _make_mock_pipeline_result()
-        mock_pipeline = MagicMock()
+        mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
         with patch(

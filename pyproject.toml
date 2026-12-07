@@ -25,6 +25,7 @@ dev = [
     "black==24.4.0",
     "ruff==0.4.0",
     "mypy==1.10.0",
+    "testcontainers[neo4j]==4.15.0",
 ]
 
 [project.scripts]
@@ -57,5 +58,6 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 markers = [
-    "live: tests that require a live Neo4j server (skipped unless NEO4J_TEST_URI is set)",
+    "integration: tests backed by a real Neo4j (testcontainers; skipped when Docker is unavailable)",
+    "llm: tests making real LLM/embedding calls (opt-in via SIMPLE_RAG_TEST_LLM=1)",
 ]

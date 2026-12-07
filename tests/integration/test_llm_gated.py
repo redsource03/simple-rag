@@ -1,0 +1,92 @@
+"""End-to-end gated test: real add_document → real search round trip.
+
+Skipped unless SIMPLE_RAG_TEST_LLM=1 is set (the ``llm`` marker gate in
+conftest). When enabled, both the LLM and the embeddings use the local
+Ollama provider configured through the existing provider config — no cloud
+provider, no API key.
+
+Fail-loud semantics: the test asserts the tools' structured returns report
+success and surfaces any error string. It must never silently pass when
+Ollama is unreachable.
+
+Assertions are on the tools' structured returns and document identity —
+never on extracted text wording.
+"""
+
+import pytest
+
+pytestmark = [pytest.mark.integration, pytest.mark.llm]
+
+# A short document in the project-plan domain, chosen so extraction has
+# obvious entities (a project, a milestone, tasks) and relationships.
+_GATED_DOCUMENT_CONTENT = (
+    "Project Phoenix is a new initiative to rebuild the onboarding service. "
+    "Project Phoenix contains the Kickoff Milestone and the Launch Milestone. "
+    "The Kickoff Milestone contains the task Design the API and the task "
+    "Set up CI. The Design the API task produces the API specification "
+    "deliverable. The Launch Milestone contains the task Write the docs. "
+    "The risk Vendor lock-in threatens the Launch Milestone."
+)
+_GATED_DOCUMENT_TITLE = "Phoenix Onboarding Plan"
+_GATED_SCHEMA_ID = "project-plan"
+
+
+class TestAddDocumentSearchRoundTrip:
+    async def test_ingest_then_search_round_trip(
+        self, llm_enabled: None
+    ) -> None:
+        """Ingest via the real add_document tool, then search via the real
+        search tool, against the container database.
+
+        Fail-loud: if Ollama is unreachable or extraction fails, the tool
+        returns status=error and the surfaced error string fails the test.
+        """
+        from simple_rag.tools.add_document import add_document
+        from simple_rag.tools.search import search
+
+        # --- Ingest through the real tool -------------------------------
+        ingest_result = await add_document(
+            datasource_id=_GATED_SCHEMA_ID,
+            content=_GATED_DOCUMENT_CONTENT,
+            title=_GATED_DOCUMENT_TITLE,
+            source="integration-test",
+            tags=["integration", "gated"],
+        )
+        assert ingest_result["status"] == "success", (
+            f"add_document failed: {ingest_result.get('error')}"
+        )
+        assert ingest_result["title"] == _GATED_DOCUMENT_TITLE
+        # Nonzero extraction counts: the pipeline really wrote entities.
+        assert ingest_result["entities_extracted"] > 0, (
+            "add_document extracted no entities — extraction is broken"
+        )
+
+        # --- Search through the real tool --------------------------------
+        search_result = await search(
+            query="What does the Kickoff Milestone contain?",
+            datasource_id=_GATED_SCHEMA_ID,
+            max_hops=2,
+            top_k=3,
+            limit=20,
+        )
+        assert search_result["status"] == "success", (
+            f"search failed: {search_result.get('error')}"
+        )
+        assert search_result["total_count"] > 0, (
+            "search returned no results after a successful ingestion"
+        )
+        assert search_result["filters"]["query_text"] == (
+            "What does the Kickoff Milestone contain?"
+        )
+
+        # Document identity, not wording: the retrieval results carry the
+        # ingested graph's entity names (the generated query returns
+        # entity_name and typed connections, never free-form extracted
+        # text). The library's default record formatter stringifies the
+        # whole record, so the ingested entity's name must appear in the
+        # result content.
+        results = search_result["results"]
+        result_contents = [str(r["content"]) for r in results]
+        assert any(
+            "Kickoff Milestone" in content for content in result_contents
+        ), f"no result references the ingested Kickoff Milestone: {result_contents}"

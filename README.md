@@ -75,9 +75,26 @@ for a specific knowledge domain.
 
 ## Testing
 
+The single test entry point runs everything:
+
 ```bash
-python -m pytest tests/ -v
+poetry run pytest
 ```
+
+- **Unit tests** run everywhere, no infrastructure needed.
+- **Integration tests** (`tests/integration/`) start an ephemeral Neo4j via
+  testcontainers (one container per session). They run by default when Docker
+  is available and skip with a clear message when it is not.
+- **LLM-gated tests** make real local Ollama calls and are opt-in:
+
+```bash
+SIMPLE_RAG_TEST_LLM=1 poetry run pytest
+```
+
+When the flag is set but Ollama is unreachable, the gated tests fail loudly
+instead of passing silently. See `docs/adr/0002-integration-test-strategy.md`
+for the rationale.
+
 
 ## Codebase Design
 

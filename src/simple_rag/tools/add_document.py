@@ -4,7 +4,9 @@ Adds a document to the knowledge graph using the SimpleKGPipeline for the
 given datasource_id. Uses schema_loader for datasource validation.
 
 Returns a structured result with entity/relationship/community counts on
-success, or an error dict on failure.
+success, or an error dict on failure. The counts are read from the
+extraction stage's result as stored in the pipeline's component store —
+the library's PipelineResult itself carries only the resolver's counts.
 """
 
 from typing import Any, Optional
@@ -18,11 +20,72 @@ from simple_rag.graph.pipeline import _get_kg_pipeline
 # We use a module-level variable that gets set by the server bootstrap.
 _mcp_server: Optional[FastMCP] = None
 
+# The extraction stage's component name in the SimpleKGPipeline template and
+# the library's lexical-graph label constants: nodes with these labels are
+# the ingestion scaffold (Document, Chunk), not extracted entities; edges of
+# these types are the scaffold's wiring, not extracted relationships.
+_EXTRACTOR_COMPONENT = "extractor"
+_LEXICAL_NODE_LABELS = frozenset({"Document", "Chunk"})
+_LEXICAL_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK"})
+
 
 def set_mcp_server(server: FastMCP) -> None:
     """Inject the MCP server instance for decorator registration."""
     global _mcp_server
     _mcp_server = server
+
+
+def _count_extraction(pipeline: Any, result: Any) -> dict[str, int]:
+    """Read entity/relationship counts from the extraction stage's result.
+
+    The library's ``PipelineResult`` only exposes the final components'
+    results (the resolver's counts), so the extraction counts are read from
+    the pipeline's component store, where each stage's result is kept under
+    ``{run_id}:{component}``. Nodes and relationships labeled as lexical
+    graph scaffold are excluded — they are ingestion structure, not
+    extraction output.
+
+    Args:
+        pipeline: The ``SimpleKGPipeline`` that produced *result*.
+        result: The ``PipelineResult`` returned by ``run_async``.
+
+    Returns:
+        A dict with ``entities``, ``relationships`` and ``communities``
+        keys (counts are best-effort: an unreachable store yields zeros).
+    """
+    entities = 0
+    relationships = 0
+    communities = 0
+
+    try:
+        # PipelineResult carries no component results; the component store
+        # on the pipeline that produced it does (keyed "{run_id}:{stage}").
+        store = pipeline.runner.pipeline.store
+        extracted = store.all().get(f"{result.run_id}:{_EXTRACTOR_COMPONENT}")
+        nodes = (extracted or {}).get("nodes") or []
+        entity_nodes = [
+            node
+            for node in nodes
+            if (node.get("label") if isinstance(node, dict) else None)
+            not in _LEXICAL_NODE_LABELS
+        ]
+        entities = len(entity_nodes)
+        rels = (extracted or {}).get("relationships") or []
+        relationships = sum(
+            1
+            for rel in rels
+            if (rel.get("type") if isinstance(rel, dict) else None)
+            not in _LEXICAL_RELATIONSHIP_TYPES
+        )
+    except Exception:
+        # Count reporting must never fail the tool; an unreachable store
+        # (e.g. a mocked pipeline in tests) simply yields zeros.
+        entities = 0
+        relationships = 0
+
+    # Community detection is not part of the SimpleKGPipeline template, so
+    # there are never communities to report.
+    return {"entities": entities, "relationships": relationships, "communities": communities}
 
 
 async def add_document(
@@ -67,12 +130,14 @@ async def add_document(
         # Run the knowledge graph pipeline on the text
         result = await kg_pipeline.run_async(text=content)
 
+        counts = _count_extraction(kg_pipeline, result)
+
         return {
             "status": "success",
             "title": title,
-            "entities_extracted": result.entities_count if hasattr(result, "entities_count") else 0,
-            "relationships_extracted": result.relationships_count if hasattr(result, "relationships_count") else 0,
-            "communities_found": result.communities_count if hasattr(result, "communities_count") else 0,
+            "entities_extracted": counts["entities"],
+            "relationships_extracted": counts["relationships"],
+            "communities_found": counts["communities"],
             "source": source,
             "tags": tags or [],
             "message": "Extracted entities and relationships, built community summaries",
