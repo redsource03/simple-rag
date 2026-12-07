@@ -30,6 +30,21 @@ _SEED_VOCABULARY = SchemaVocabulary(
     relationship_types=["CONTAINS", "DEPENDS_ON"],
 )
 
+# Index names created by driver_module._ensure_vector_index.
+_EXPECTED_INDEX_NAMES = ["chunk_index", "entity_index"]
+
+
+def _index_names_on_server(graph_driver: Any) -> list[str]:
+    """Names of the expected vector indexes present on the real server."""
+    with graph_driver.session(database="neo4j") as session:
+        result = session.run(
+            "SHOW INDEXES YIELD name "
+            "WHERE name IN $expected "
+            "RETURN name",
+            expected=_EXPECTED_INDEX_NAMES,
+        )
+        return sorted(record["name"] for record in result)
+
 
 class TestDriverSingleton:
     def test_get_driver_connects_to_container(self) -> None:
@@ -68,30 +83,14 @@ class TestVectorIndexManagement:
         """
         driver_module._ensure_vector_index(graph_driver)
 
-        with graph_driver.session(database="neo4j") as session:
-            result = session.run(
-                "SHOW INDEXES YIELD name "
-                "WHERE name IN ['chunk_index', 'entity_index'] "
-                "RETURN name"
-            )
-            names = {record["name"] for record in result}
-
-        assert names == {"chunk_index", "entity_index"}
+        assert _index_names_on_server(graph_driver) == _EXPECTED_INDEX_NAMES
 
     def test_ensure_vector_index_is_idempotent(self, graph_driver: Any) -> None:
         """A second run does not fail and does not duplicate indexes."""
         driver_module._ensure_vector_index(graph_driver)
         driver_module._ensure_vector_index(graph_driver)
 
-        with graph_driver.session(database="neo4j") as session:
-            result = session.run(
-                "SHOW INDEXES YIELD name "
-                "WHERE name IN ['chunk_index', 'entity_index'] "
-                "RETURN name"
-            )
-            names = [record["name"] for record in result]
-
-        assert sorted(names) == ["chunk_index", "entity_index"]
+        assert _index_names_on_server(graph_driver) == _EXPECTED_INDEX_NAMES
 
 
 class TestGeneratedQueryAgainstSeededGraph:

@@ -63,7 +63,6 @@ This glossary captures the domain terminology for simple-rag.
 - **Integration Test:** A test that exercises production code paths against a real Neo4j instance managed by testcontainers (one container per test session, environment redirection as the only seam). Runs by default when Docker is available; skips with a clear message when it is not. Marked `integration`.
 - **LLM Test:** A test that makes real LLM or embedding calls against local Ollama. Opt-in via the `SIMPLE_RAG_TEST_LLM=1` environment variable; marked `llm`. When enabled, failures (including an unreachable Ollama) fail loudly — never silently pass.
 
-
 ## Persistence
 
 - **Persistence:** The mechanism by which the vector store state is saved to disk and restored on restart.

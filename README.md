@@ -95,7 +95,6 @@ When the flag is set but Ollama is unreachable, the gated tests fail loudly
 instead of passing silently. See `docs/adr/0002-integration-test-strategy.md`
 for the rationale.
 
-
 ## Codebase Design
 
 See `docs/adr/0001-predefined-schemas.md` for the architectural decision

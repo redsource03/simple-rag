@@ -43,16 +43,12 @@ def _docker_available() -> bool:
         return False
 
 
-def _docker_skip_reason() -> Optional[str]:
-    if not _docker_available():
-        return (
-            "Docker is unavailable; integration tests need a running Docker "
-            "daemon for the testcontainers Neo4j"
-        )
-    return None
+_DOCKER_SKIP_REASON = (
+    "Docker is unavailable; integration tests need a running Docker "
+    "daemon for the testcontainers Neo4j"
+)
 
-
-_DOCKER_UNAVAILABLE = _docker_skip_reason() is not None
+_DOCKER_UNAVAILABLE = not _docker_available()
 
 
 @pytest.fixture(scope="session")
@@ -68,7 +64,7 @@ def neo4j_container() -> Iterator[Any]:
     the error rather than guessing at more environment tweaks.
     """
     if _DOCKER_UNAVAILABLE:
-        pytest.skip(_docker_skip_reason() or "Docker is unavailable")
+        pytest.skip(_DOCKER_SKIP_REASON)
 
     try:
         from testcontainers.community.neo4j import Neo4jContainer
@@ -91,8 +87,6 @@ def neo4j_container() -> Iterator[Any]:
         yield container
     finally:
         container.stop()
-
-
 
 
 @pytest.fixture(scope="session")
@@ -124,8 +118,12 @@ def redirect_neo4j_env(
     monkeypatch.setenv("NEO4J_PASSWORD", neo4j_connection["password"])
 
     driver_module._driver = None
-    yield
-    driver_module._driver = None
+    try:
+        yield
+    finally:
+        # The teardown also runs when the test body failed, so no connection
+        # to the container leaks into the next test.
+        driver_module._driver = None
 
 
 @pytest.fixture(autouse=True)
@@ -247,4 +245,4 @@ def _require_container_for_integration_tests(
     to request a container-dependent fixture.
     """
     if _DOCKER_UNAVAILABLE and "integration" in request.keywords:
-        pytest.skip(_docker_skip_reason() or "Docker is unavailable")
+        pytest.skip(_DOCKER_SKIP_REASON)
