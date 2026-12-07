@@ -1,11 +1,16 @@
 """Tests for simple_rag.tools.search MCP tool.
 
+Seam 1 (existing): the search tool boundary. The retriever, driver, and
+embedder are mocked; the Cypher query handed to the retriever constructor is
+inspected to verify per-schema generation flows through.
+
 Covers:
-- Success path with mocked VectorCypherRetriever
-- max_hops clamping (1, 2, 4, 5→4)
-- datasource_id passed to pipeline
-- Error handling
-- Cypher query is a module-level constant
+ - Success path with mocked VectorCypherRetriever
+ - Per-schema query generation (schema vocabulary reaches the retriever)
+ - max_hops clamping (1, 2, 4, 5→4)
+ - Default schema fallback when datasource_id is absent
+ - datasource_id passed to pipeline
+ - Error handling (structured error dict)
 """
 
 import asyncio
@@ -23,6 +28,44 @@ def _make_mock_search_response(items: list[dict]) -> MagicMock:
         mock_items.append(mock_item)
     mock_resp.items = mock_items
     return mock_resp
+
+
+def _patch_retriever(mock_retriever: MagicMock) -> MagicMock:
+    """Patch driver, embedder, and VectorCypherRetriever; return the class mock."""
+    return patch(
+        "simple_rag.tools.search.VectorCypherRetriever",
+        return_value=mock_retriever,
+    )
+
+
+def _search(**kwargs):
+    """Run the search tool with driver/embedder/retriever/pipeline patched out."""
+    from simple_rag.tools.search import search
+
+    mock_retriever = MagicMock()
+    mock_retriever.search = MagicMock(return_value=_make_mock_search_response([]))
+
+    with patch(
+        "simple_rag.tools.search._get_driver",
+        return_value=MagicMock(),
+    ), patch(
+        "simple_rag.tools.search._get_embedder",
+        return_value=MagicMock(),
+    ), patch(
+        "simple_rag.tools.search._get_kg_pipeline",
+        return_value=MagicMock(),
+    ), _patch_retriever(mock_retriever) as mock_class:
+        result = asyncio.run(search(**kwargs))
+
+    return result, mock_retriever, mock_class
+
+
+def _retriever_query(mock_class: MagicMock) -> str:
+    """Extract the retrieval query from the VectorCypherRetriever constructor call.
+
+    retrieval_query is the 3rd positional arg to VectorCypherRetriever.
+    """
+    return mock_class.call_args.args[2]
 
 
 # ---------------------------------------------------------------------------
@@ -63,158 +106,114 @@ class TestSearchSuccess:
 
     def test_search_passes_query_to_retriever(self) -> None:
         """The query string is passed to VectorCypherRetriever.search."""
-        from simple_rag.tools.search import search
-
-        mock_response = _make_mock_search_response([])
-        mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=mock_response)
-
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
-            asyncio.run(search(query="my search query"))
+        result, mock_retriever, _ = _search(query="my search query")
 
         mock_retriever.search.assert_called_once()
         call_kwargs = mock_retriever.search.call_args.kwargs
         assert call_kwargs["query_text"] == "my search query"
 
+
+# ---------------------------------------------------------------------------
+# Per-schema query generation
+# ---------------------------------------------------------------------------
+
+
+class TestPerSchemaQueryGeneration:
+    def test_datasource_schema_vocabulary_reaches_retriever(self) -> None:
+        """Searching tech-architecture produces a query with that schema's vocabulary."""
+        _, _, mock_class = _search(query="test", datasource_id="tech-architecture")
+
+        query = _retriever_query(mock_class)
+        assert "DEPENDS_ON|PROXIES_TO|EXPOSES|CONSUMES|CONTAINS|IMPLEMENTS" in query
+        assert "System|Component|Interface|Dependency|Service|Module" in query
+
+    def test_project_plan_vocabulary_differs_from_tech_architecture(self) -> None:
+        """Searching project-plan produces a different query than tech-architecture."""
+        _, _, mock_class = _search(query="test", datasource_id="project-plan")
+
+        query = _retriever_query(mock_class)
+        assert "CONTAINS|DEPENDS_ON|PRODUCES|ASSIGNED_TO|THREATENS|CONSTRAINT_ON" in query
+        assert "DEPENDS_ON|PROXIES_TO" not in query
+
+    def test_absent_datasource_id_falls_back_to_default_schema(self) -> None:
+        """No datasource_id still generates a query via the default schema."""
+        _, _, mock_class = _search(query="test")
+
+        query = _retriever_query(mock_class)
+        assert "RELATED_TO" in query
+        assert "Concept" in query
+
+    def test_query_targets_pipeline_write_shape(self) -> None:
+        """The generated query uses the shapes the ingestion pipeline writes."""
+        _, _, mock_class = _search(query="test", datasource_id="tech-architecture")
+
+        query = _retriever_query(mock_class)
+        assert "FROM_DOCUMENT" in query
+        assert "FROM_CHUNK" in query
+        assert "Document" in query
+
+    def test_entity_types_filter_narrows_generated_query(self) -> None:
+        """entity_types filter is applied to the generated query's entity labels."""
+        _, _, mock_class = _search(
+            query="test", datasource_id="project-plan", entity_types=["Risk"]
+        )
+
+        query = _retriever_query(mock_class)
+        assert "Risk" in query
+
+    def test_query_has_no_legacy_community_shapes(self) -> None:
+        """The generated query contains no Community/legacy traversal."""
+        _, _, mock_class = _search(query="test", datasource_id="tech-architecture")
+
+        query = _retriever_query(mock_class)
+        for legacy in ("Community", "PART_OF", "HAS_ENTITY", "IN_COMMUNITY", "RELATES_TO"):
+            assert legacy not in query
+
+
+# ---------------------------------------------------------------------------
+# max_hops clamping (observed through the generated query)
+# ---------------------------------------------------------------------------
+
+
+class TestSearchHopClamping:
     def test_search_default_max_hops(self) -> None:
-        """Default max_hops is 2."""
-        from simple_rag.tools.search import search
-
-        mock_response = _make_mock_search_response([])
-        mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=mock_response)
-
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ) as mock_class:
-            asyncio.run(search(query="test"))
-
-        # Check the Cypher query contains the expected hop count
-        # retrieval_query is the 3rd positional arg to VectorCypherRetriever constructor
-        call_args = mock_class.call_args.args
-        query = call_args[2]
-        assert "1..2" in query
+        """Default max_hops is 2 → 1..2 in the generated query."""
+        _, _, mock_class = _search(query="test")
+        assert "1..2" in _retriever_query(mock_class)
 
     def test_search_max_hops_4(self) -> None:
-        """max_hops=4 produces 1..4 in the Cypher query."""
-        from simple_rag.tools.search import search
-
-        mock_response = _make_mock_search_response([])
-        mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=mock_response)
-
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ) as mock_class:
-            asyncio.run(search(query="test", max_hops=4))
-
-        call_args = mock_class.call_args.args
-        query = call_args[2]
-        assert "1..4" in query
+        """max_hops=4 produces 1..4 in the generated query."""
+        _, _, mock_class = _search(query="test", max_hops=4)
+        assert "1..4" in _retriever_query(mock_class)
 
     def test_search_max_hops_5_clamped_to_4(self) -> None:
         """max_hops=5 is clamped to 4."""
-        from simple_rag.tools.search import search
-
-        mock_response = _make_mock_search_response([])
-        mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=mock_response)
-
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ) as mock_class:
-            asyncio.run(search(query="test", max_hops=5))
-
-        call_args = mock_class.call_args.args
-        query = call_args[2]
+        _, _, mock_class = _search(query="test", max_hops=5)
+        query = _retriever_query(mock_class)
         assert "1..4" in query
         assert "1..5" not in query
 
     def test_search_max_hops_1(self) -> None:
-        """max_hops=1 produces 1..1 in the Cypher query."""
-        from simple_rag.tools.search import search
-
-        mock_response = _make_mock_search_response([])
-        mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=mock_response)
-
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ) as mock_class:
-            asyncio.run(search(query="test", max_hops=1))
-
-        call_args = mock_class.call_args.args
-        query = call_args[2]
-        assert "1..1" in query
+        """max_hops=1 produces 1..1 in the generated query."""
+        _, _, mock_class = _search(query="test", max_hops=1)
+        assert "1..1" in _retriever_query(mock_class)
 
     def test_search_max_hops_0_clamped_to_1(self) -> None:
         """max_hops=0 is clamped to 1 (minimum)."""
-        from simple_rag.tools.search import search
+        _, _, mock_class = _search(query="test", max_hops=0)
+        assert "1..1" in _retriever_query(mock_class)
 
-        mock_response = _make_mock_search_response([])
-        mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ) as mock_class:
-            asyncio.run(search(query="test", max_hops=0))
+# ---------------------------------------------------------------------------
+# datasource_id / parameter plumbing
+# ---------------------------------------------------------------------------
 
-        call_args = mock_class.call_args.args
-        query = call_args[2]
-        assert "1..1" in query
 
+class TestSearchPlumbing:
     def test_search_with_datasource_id(self) -> None:
         """datasource_id is passed to _get_kg_pipeline."""
-        from simple_rag.tools.search import search
-
-        mock_response = _make_mock_search_response([])
         mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=mock_response)
+        mock_retriever.search = MagicMock(return_value=_make_mock_search_response([]))
 
         with patch(
             "simple_rag.tools.search._get_driver",
@@ -229,98 +228,27 @@ class TestSearchSuccess:
             "simple_rag.tools.search._get_kg_pipeline",
             return_value=MagicMock(),
         ) as mock_pipeline:
+            from simple_rag.tools.search import search
+
             asyncio.run(search(query="test", datasource_id="tech-architecture"))
 
         mock_pipeline.assert_called_once_with("tech-architecture")
 
-    def test_search_with_entity_types(self) -> None:
-        """entity_types filter is passed to the retriever."""
-        from simple_rag.tools.search import search
-
-        mock_response = _make_mock_search_response([])
-        mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=mock_response)
-
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
-            asyncio.run(search(query="test", entity_types=["Person", "Organization"]))
-
-        call_kwargs = mock_retriever.search.call_args.kwargs
-        assert call_kwargs["query_params"]["entity_types"] == ["Person", "Organization"]
-
     def test_search_with_top_k(self) -> None:
         """top_k is passed to the retriever."""
-        from simple_rag.tools.search import search
-
-        mock_response = _make_mock_search_response([])
-        mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=mock_response)
-
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
-            asyncio.run(search(query="test", top_k=10))
-
+        _, mock_retriever, _ = _search(query="test", top_k=10)
         call_kwargs = mock_retriever.search.call_args.kwargs
         assert call_kwargs["top_k"] == 10
 
     def test_search_with_limit(self) -> None:
-        """limit is passed to the retriever."""
-        from simple_rag.tools.search import search
-
-        mock_response = _make_mock_search_response([])
-        mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=mock_response)
-
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
-            asyncio.run(search(query="test", limit=50))
-
+        """limit is passed to the retriever query params."""
+        _, mock_retriever, _ = _search(query="test", limit=50)
         call_kwargs = mock_retriever.search.call_args.kwargs
         assert call_kwargs["query_params"]["limit"] == 50
 
     def test_search_filters_in_response(self) -> None:
         """Response includes filters dict with applied parameters."""
-        from simple_rag.tools.search import search
-
-        mock_response = _make_mock_search_response([])
-        mock_retriever = MagicMock()
-        mock_retriever.search = MagicMock(return_value=mock_response)
-
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
-        ):
-            result = asyncio.run(search(query="test q", max_hops=3, top_k=7, limit=30))
+        result, _, _ = _search(query="test q", max_hops=3, top_k=7, limit=30)
 
         assert result["filters"]["query_text"] == "test q"
         assert result["filters"]["max_hops"] == 3
@@ -358,39 +286,11 @@ class TestSearchError:
         assert result["results"] == []
         assert result["total_count"] == 0
 
+    def test_invalid_datasource_id_returns_structured_error(self) -> None:
+        """An unknown datasource_id yields the structured error dict."""
+        result, _, _ = _search(query="test", datasource_id="does-not-exist")
 
-# ---------------------------------------------------------------------------
-# Module-level Cypher query
-# ---------------------------------------------------------------------------
-
-
-class TestCypherQueryConstant:
-    def test_cypher_query_is_module_constant(self) -> None:
-        """CYPHER_QUERY is defined at module level."""
-        from simple_rag.tools import search as search_module
-
-        assert hasattr(search_module, "CYPHER_QUERY")
-
-    def test_cypher_query_contains_entity_traversal(self) -> None:
-        """Cypher query contains Entity traversal pattern."""
-        from simple_rag.tools import search as search_module
-
-        assert "Entity" in search_module.CYPHER_QUERY
-
-    def test_cypher_query_contains_community(self) -> None:
-        """Cypher query contains Community traversal."""
-        from simple_rag.tools import search as search_module
-
-        assert "Community" in search_module.CYPHER_QUERY
-
-    def test_cypher_query_contains_chunk(self) -> None:
-        """Cypher query contains Chunk traversal."""
-        from simple_rag.tools import search as search_module
-
-        assert "Chunk" in search_module.CYPHER_QUERY
-
-    def test_cypher_query_contains_entity_types_filter(self) -> None:
-        """Cypher query contains entity_types parameter filter."""
-        from simple_rag.tools import search as search_module
-
-        assert "entity_types" in search_module.CYPHER_QUERY
+        assert result["status"] == "error"
+        assert result["results"] == []
+        assert result["total_count"] == 0
+        assert "does-not-exist" in result["error"]

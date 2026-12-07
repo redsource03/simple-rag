@@ -1,53 +1,82 @@
 ---
-title: Single parameterized retrieval query, scoped per schema by vocabulary
-date: 2026-12-06
-status: accepted
+title: Per-schema query generation from the schema vocabulary
+date: 2026-12-07
+status: accepted (overturns ADR-0002's single-template decision)
+supersedes-note: This ADR was rewritten in place. The decision it recorded —
+  one canonical retrieval query template parameterized per data source — was
+  overturned by issue #17; the rewrite is kept at this number and date so the
+  history of the seam stays in one place.
 ---
 
 ## Context
 
-The search tool's Cypher query traversed a graph shape that the ingestion
-pipeline never writes (PART_OF / HAS_ENTITY / :Entity / IN_COMMUNITY /
-RELATES_TO), so every graph-augmented field was null and the entity_types
-filter silently returned zero results. The fix must define what shape search
-queries against.
+The original ADR-0002 (2026-12-06) fixed the search tool by pointing one
+canonical Cypher template at the graph shape the ingestion pipeline actually
+writes, parameterized per data source from the schema vocabulary. That fixed
+the immediate shape mismatch, but keeping the decision in place after issue
+#17 would misdescribe the current design.
 
-All schemas in `.agents/schemas/` differ only in vocabulary — which entity
-labels and relationship types exist. The underlying graph topology written by
-the ingestion pipeline is identical for every schema: chunks linked to their
-parent document, entities linked to their chunk, entities typed by schema
-labels and connected by schema relationship types.
+Two things changed the calculus:
+
+1. Issue #17 found the template's traversal shape was still not what the
+   pipeline writes: the community/summary shapes (PART_OF, HAS_ENTITY,
+   IN_COMMUNITY, community_summary) do not exist in the neo4j-graphrag 1.24.0
+   lexical graph, and the real shape is (Chunk)-[:FROM_DOCUMENT]->(Document),
+   (Entity)-[:FROM_CHUNK]->(Chunk), plus entity-neighbor traversal over the
+   schema's relationship types.
+2. Per-schema variation is not a byproduct of one shared template; it is a
+   first-class product behavior. Each schema should be able to define the
+   traversal its data actually has, and search behavior should follow schema
+   changes without a code change.
 
 ## Decision
 
-One canonical retrieval query template lives in code and is parameterized per
-data source: entity-type filtering and relationship-type alternation are built
-from the selected schema's vocabulary (node_types, relationship_types). A
-search against data source X behaves differently from a search against data
-source Y because the vocabularies differ, not because the query text differs.
+A pure query generator — `simple_rag.graph.query_generator.generate_retrieval_query` —
+builds the retrieval query at request time from the selected schema's
+vocabulary (node_types, relationship_types only; patterns are never used for
+query construction). The generator:
 
-An integration test pins the ingestion→search graph contract so a library
-upgrade that changes the written shape fails the test instead of silently
-nulling every field.
+- targets the ingestion pipeline's actual write shape (FROM_DOCUMENT /
+  FROM_CHUNK / schema-typed entities);
+- validates every interpolated token as a strict Cypher identifier and
+  refuses to build a query from an empty vocabulary;
+- clamps neighbor traversal to 1..max_hops hops, max_hops clamped to [1, 4];
+- drops Community/PART_OF/HAS_ENTITY/RELATES_TO traversal and
+  community_summary from results.
+
+A schema with no entity types or no relationship types is a hard error, not a
+fallback. Per-schema variation is expressed by the schemas themselves, not by
+branches inside a shared template.
+
+A write-shape contract test pins the graph shape neo4j-graphrag actually
+writes (using the library's DEFAULT_* constants) against the traversal the
+generator produces, so a library upgrade that changes the written shape fails
+the suite instead of silently nulling every graph-augmented field.
 
 ## Consequences
 
-- Adding a new schema remains a YAML-only change (consistent with ADR-0001).
-- No duplicated query text to keep in sync across schemas.
-- A schema that ever needs a genuinely different traversal topology must earn
-  its own bespoke query; this ADR does not forbid that, it just refuses it by
-  default.
-- The query template encodes an assumption about the ingestion pipeline's
-  write shape; the integration test is the guard.
+- Adding a new schema remains a YAML-only change (consistent with ADR-0001),
+  and its traversal follows immediately.
+- There is no shared template to keep in sync; every query is generated
+  fresh from vocabulary, so drift is impossible.
+- Vocabulary tokens are interpolated only after strict identifier validation,
+  so a malicious or malformed schema file cannot inject Cypher.
+- The generator is a pure function (no driver, no I/O), so it is testable
+  without Neo4j.
+- Community summaries are no longer produced or searched; if a future schema
+  wants summary retrieval, it earns its own traversal.
 
 ## Alternatives Considered
 
-- **Per-schema hand-written queries (dict in code or embedded in each YAML
-  YAML).** Rejected: four near-identical copies of the same traversal drift
-  apart over time; the original shape mismatch shipped precisely because
-  nothing pinned the contract between write and read shapes.
+- **Keep one canonical template parameterized by vocabulary (the original
+  ADR-0002 decision).** Overturned: the template still encoded the wrong
+  traversal shape, and treating per-schema variation as a parameter of one
+  query obscured that each schema's traversal is its own concern.
+- **Per-schema hand-written queries (dict in code or embedded in each YAML).**
+  Rejected: hand-maintained query copies drift apart; generation from
+  validated vocabulary cannot.
 - **Vector-only search (delete graph augmentation).** Rejected: discards the
   product's differentiator and leaves the entity_types parameter meaningless.
-- **Query text generated from patterns at request time.** Rejected as
-  indistinguishable from the chosen approach at runtime but adding a second
-  source of truth (patterns vs relationship_types) inside the query builder.
+- **Generate query text from extraction patterns.** Rejected: patterns are an
+  extraction hint, not a traversal contract; relationship_types is the
+  vocabulary that defines what neighbors exist.
