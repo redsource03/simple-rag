@@ -2,7 +2,7 @@
 
 Covers:
 - _get_driver() singleton lifecycle
-- _ensure_vector_index() creates chunk_index and entity_index
+- ensure_all_indexes() creates schema-declared indexes and chunk_index
 - Vector index creation uses mocked Neo4j driver (no real DB needed)
 """
 
@@ -95,13 +95,13 @@ class TestGetDriver:
 
 
 # ---------------------------------------------------------------------------
-# _ensure_vector_index
+# ensure_all_indexes
 # ---------------------------------------------------------------------------
 
 
-class TestEnsureVectorIndex:
-    def test_ensure_vector_index_creates_both_indexes(self) -> None:
-        """Both chunk_index and entity_index are created."""
+class TestEnsureAllIndexes:
+    def test_ensure_all_indexes_creates_chunk_and_schema_indexes(self) -> None:
+        """Creates chunk_index plus one index per unique schema-declared label."""
         mock_driver = MagicMock()
         mock_session = MagicMock()
         mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
@@ -109,24 +109,63 @@ class TestEnsureVectorIndex:
 
         # No existing indexes
         mock_session.run.return_value = []
-        mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
-        mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
 
-        with patch.object(driver, "create_vector_index") as MockCreateIndex:
-            driver._ensure_vector_index(mock_driver)
+        with patch.object(driver, "list_schemas") as MockListSchemas, \
+             patch.object(driver, "create_vector_index") as MockCreateIndex:
+            # Return two schemas with different labels
+            MockListSchemas.return_value = [
+                {"id": "schema1", "indexes": ["System", "Component"]},
+                {"id": "schema2", "indexes": ["Paper"]},
+            ]
 
-            assert MockCreateIndex.call_count == 2
+            driver.ensure_all_indexes(mock_driver)
+
+            # chunk_index + 3 schema indexes (System, Component, Paper)
+            assert MockCreateIndex.call_count == 4
             calls = MockCreateIndex.call_args_list
-            # name is passed positionally (2nd arg), rest are kwargs
+            
+            # chunk_index is always first
             assert calls[0].args[1] == "chunk_index"
             assert calls[0].kwargs["label"] == "Chunk"
             assert calls[0].kwargs["embedding_property"] == "embedding"
-            assert calls[0].kwargs["similarity_fn"] == "euclidean"
+            assert calls[0].kwargs["similarity_fn"] == "cosine"
+            
+            # Schema indexes follow (sorted alphabetically by label)
+            assert calls[1].args[1] == "component_index"
+            assert calls[1].kwargs["label"] == "Component"
+            assert calls[1].kwargs["similarity_fn"] == "cosine"
+            
+            assert calls[2].args[1] == "paper_index"
+            assert calls[2].kwargs["label"] == "Paper"
+            
+            assert calls[3].args[1] == "system_index"
+            assert calls[3].kwargs["label"] == "System"
 
-            assert calls[1].args[1] == "entity_index"
-            assert calls[1].kwargs["label"] == "Entity"
+    def test_ensure_all_indexes_deduplicates_labels(self) -> None:
+        """Same label in multiple schemas creates only one index."""
+        mock_driver = MagicMock()
+        mock_session = MagicMock()
+        mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
+        mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
+        mock_session.run.return_value = []
 
-    def test_ensure_vector_index_skips_existing_indexes(self) -> None:
+        with patch.object(driver, "list_schemas") as MockListSchemas, \
+             patch.object(driver, "create_vector_index") as MockCreateIndex:
+            # Two schemas both declare "System"
+            MockListSchemas.return_value = [
+                {"id": "schema1", "indexes": ["System"]},
+                {"id": "schema2", "indexes": ["System"]},
+            ]
+
+            driver.ensure_all_indexes(mock_driver)
+
+            # chunk_index + one system_index (deduplicated)
+            assert MockCreateIndex.call_count == 2
+            calls = MockCreateIndex.call_args_list
+            assert calls[0].args[1] == "chunk_index"
+            assert calls[1].args[1] == "system_index"
+
+    def test_ensure_all_indexes_skips_existing_indexes(self) -> None:
         """If indexes already exist, create_vector_index is not called."""
         mock_driver = MagicMock()
         mock_session = MagicMock()
@@ -136,12 +175,15 @@ class TestEnsureVectorIndex:
         mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
         mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
 
-        with patch.object(driver, "create_vector_index") as MockCreateIndex:
-            driver._ensure_vector_index(mock_driver)
+        with patch.object(driver, "list_schemas") as MockListSchemas, \
+             patch.object(driver, "create_vector_index") as MockCreateIndex:
+            MockListSchemas.return_value = [{"id": "schema1", "indexes": ["System"]}]
+
+            driver.ensure_all_indexes(mock_driver)
 
             MockCreateIndex.assert_not_called()
 
-    def test_ensure_vector_index_handles_exception(self) -> None:
+    def test_ensure_all_indexes_handles_exception(self) -> None:
         """Exceptions during index creation don't crash the app."""
         mock_driver = MagicMock()
         mock_session = MagicMock()
@@ -149,10 +191,13 @@ class TestEnsureVectorIndex:
         mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
         mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
 
-        # Should not raise — logs warning instead
-        driver._ensure_vector_index(mock_driver)
+        with patch.object(driver, "list_schemas") as MockListSchemas:
+            MockListSchemas.return_value = [{"id": "schema1", "indexes": ["System"]}]
 
-    def test_ensure_vector_index_uses_provider_config_dimensions(self) -> None:
+            # Should not raise — logs warning instead
+            driver.ensure_all_indexes(mock_driver)
+
+    def test_ensure_all_indexes_uses_provider_config_dimensions(self) -> None:
         """Uses embedding_dimension from ProviderConfig."""
         mock_driver = MagicMock()
         mock_session = MagicMock()
@@ -161,11 +206,10 @@ class TestEnsureVectorIndex:
 
         # No existing indexes so it will call create_vector_index
         mock_session.run.return_value = []
-        mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
-        mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
 
         with patch.object(driver, "Neo4jConfig") as MockNeo4jConfig, \
              patch.object(driver, "ProviderConfig") as MockProviderConfig, \
+             patch.object(driver, "list_schemas") as MockListSchemas, \
              patch.object(driver, "create_vector_index") as MockCreateIndex:
             mock_neo4j = MagicMock(spec=Neo4jConfig)
             mock_neo4j.database = "test"
@@ -175,9 +219,30 @@ class TestEnsureVectorIndex:
             mock_provider.embedding_dimension = 2048
             MockProviderConfig.from_env.return_value = mock_provider
 
-            driver._ensure_vector_index(mock_driver)
+            MockListSchemas.return_value = [{"id": "schema1", "indexes": ["System"]}]
 
-            # Called twice (chunk_index + entity_index), both with 2048
+            driver.ensure_all_indexes(mock_driver)
+
+            # Called twice (chunk_index + system_index), both with 2048
             assert MockCreateIndex.call_count == 2
             for call_args in MockCreateIndex.call_args_list:
                 assert call_args.kwargs["dimensions"] == 2048
+
+    def test_ensure_all_indexes_always_creates_chunk_index(self) -> None:
+        """chunk_index is created even when no schemas declare any indexes."""
+        mock_driver = MagicMock()
+        mock_session = MagicMock()
+        mock_driver.session.return_value.__enter__ = MagicMock(return_value=mock_session)
+        mock_driver.session.return_value.__exit__ = MagicMock(return_value=None)
+        mock_session.run.return_value = []
+
+        with patch.object(driver, "list_schemas") as MockListSchemas, \
+             patch.object(driver, "create_vector_index") as MockCreateIndex:
+            # No schemas at all
+            MockListSchemas.return_value = []
+
+            driver.ensure_all_indexes(mock_driver)
+
+            # Only chunk_index is created
+            assert MockCreateIndex.call_count == 1
+            assert MockCreateIndex.call_args_list[0].args[1] == "chunk_index"

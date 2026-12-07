@@ -17,7 +17,7 @@ import yaml
 # __file__ is <repo>/src/simple_rag/schema_loader.py; parents[2] is <repo>.
 _DEFAULT_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / ".agents" / "schemas"
 
-_REQUIRED_KEYS = {"node_types", "relationship_types", "patterns", "description"}
+_REQUIRED_KEYS = {"node_types", "relationship_types", "patterns", "description", "indexes"}
 
 
 def load_schema(
@@ -53,11 +53,34 @@ def load_schema(
     if not isinstance(data, dict):
         return None
 
-    if not _REQUIRED_KEYS.issubset(data.keys()):
+    # Check for the base required keys (excluding indexes, which gets special validation below).
+    base_required = {"node_types", "relationship_types", "patterns", "description"}
+    if not base_required.issubset(data.keys()):
         return None
 
     result = dict(data)
     result["id"] = datasource_id
+    
+    # Validate indexes list: must be present, must be a list, and every entry
+    # must be a member of node_types.
+    if "indexes" not in result:
+        raise ValueError(
+            f"Schema '{datasource_id}' is missing or has invalid 'indexes' key. "
+            f"Expected a list of node types."
+        )
+    if not isinstance(result["indexes"], list):
+        raise ValueError(
+            f"Schema '{datasource_id}' is missing or has invalid 'indexes' key. "
+            f"Expected a list of node types."
+        )
+    node_types_set = set(result["node_types"])
+    for idx in result["indexes"]:
+        if idx not in node_types_set:
+            raise ValueError(
+                f"Schema '{datasource_id}' has invalid index entry '{idx}'. "
+                f"Must be one of: {sorted(node_types_set)}"
+            )
+    
     return result
 
 
@@ -69,7 +92,7 @@ def list_schemas(schemas_dir: str | None | Path = None) -> list[dict[str, Any]]:
 
     Returns:
         A list of dicts with ``id``, ``description``, ``node_types``,
-        ``relationship_types`` for each valid schema.
+        ``relationship_types``, and ``indexes`` for each valid schema.
     """
     schemas_dir = Path(schemas_dir or _DEFAULT_SCHEMAS_DIR)
     if not schemas_dir.is_dir():
@@ -84,6 +107,7 @@ def list_schemas(schemas_dir: str | None | Path = None) -> list[dict[str, Any]]:
                 "description": schema["description"],
                 "node_types": schema["node_types"],
                 "relationship_types": schema["relationship_types"],
+                "indexes": schema["indexes"],
             })
     return schemas
 

@@ -4,10 +4,15 @@ Creates the ``FastMCP`` server, registers all tools, and provides
 the ``create_mcp_server(config)`` factory used by ``__main__.py``.
 """
 
+import logging
+
 from fastmcp import FastMCP
 
 from simple_rag.config import AppConfig
+from simple_rag.graph.driver import ensure_all_indexes
 from simple_rag.tools import add_document, list_schemas, search
+
+logger = logging.getLogger(__name__)
 
 
 def create_mcp_server(config: AppConfig) -> FastMCP:
@@ -19,6 +24,14 @@ def create_mcp_server(config: AppConfig) -> FastMCP:
     Returns:
         A configured ``FastMCP`` instance with all tools registered.
     """
+    # Ensure vector indexes exist at startup.
+    try:
+        driver = ensure_all_indexes()
+        logger.info("Vector indexes ensured at startup")
+    except Exception as e:
+        # Log warning but don't block server startup.
+        logger.warning(f"Failed to ensure vector indexes at startup: {e}")
+
     server = FastMCP(
         name=config.mcp.server_name,
         instructions=(

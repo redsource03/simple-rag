@@ -4,12 +4,14 @@ Covers:
 - load_schema() success / failure / missing datasource
 - list_schemas() discovery
 - build_pipeline_config() output shape
+- Schema loader validates 'indexes' key (required, must be in node_types)
 - Schema loader uses temp directory with test YAML files (no real filesystem dependency)
 """
 
 import tempfile
 from pathlib import Path
 
+import pytest
 import yaml
 from simple_rag import schema_loader
 
@@ -28,6 +30,7 @@ def _write_test_schemas(tmpdir: str) -> str:
         yaml.dump(
             {
                 "node_types": ["System", "Component", "Interface"],
+                "indexes": ["System"],
                 "relationship_types": ["DEPENDS_ON", "PROXIES_TO"],
                 "patterns": [["System", "DEPENDS_ON", "Component"]],
                 "description": "Test tech-architecture schema",
@@ -41,6 +44,7 @@ def _write_test_schemas(tmpdir: str) -> str:
         yaml.dump(
             {
                 "node_types": ["Paper", "Author"],
+                "indexes": ["Paper"],
                 "relationship_types": ["WRITES"],
                 "patterns": [["Author", "WRITES", "Paper"]],
                 "description": "Test research-paper schema",
@@ -69,6 +73,7 @@ class TestLoadSchema:
         result = schema_loader.load_schema("tech-architecture", schemas_dir=self._schemas_dir)
         assert result is not None
         assert result["node_types"] == ["System", "Component", "Interface"]
+        assert result["indexes"] == ["System"]
         assert result["relationship_types"] == ["DEPENDS_ON", "PROXIES_TO"]
         assert result["patterns"] == [["System", "DEPENDS_ON", "Component"]]
         assert result["description"] == "Test tech-architecture schema"
@@ -99,6 +104,82 @@ class TestLoadSchema:
         (bad_dir / "invalid.yaml").write_text("::: not valid yaml {{{")
         result = schema_loader.load_schema("invalid", schemas_dir=str(bad_dir))
         assert result is None
+
+    def test_load_schema_missing_indexes_key(self) -> None:
+        """A schema without 'indexes' key raises ValueError."""
+        bad_dir = Path(self._schemas_dir) / "bad"
+        bad_dir.mkdir()
+        (bad_dir / "no_indexes.yaml").write_text(
+            yaml.dump(
+                {
+                    "node_types": ["X", "Y"],
+                    "relationship_types": ["LINKS"],
+                    "patterns": [["X", "LINKS", "Y"]],
+                    "description": "Schema without indexes",
+                },
+                default_flow_style=False,
+            )
+        )
+        with pytest.raises(ValueError, match="missing or has invalid 'indexes' key"):
+            schema_loader.load_schema("no_indexes", schemas_dir=str(bad_dir))
+
+    def test_load_schema_indexes_not_list(self) -> None:
+        """A schema with non-list 'indexes' raises ValueError."""
+        bad_dir = Path(self._schemas_dir) / "bad"
+        bad_dir.mkdir()
+        (bad_dir / "bad_indexes.yaml").write_text(
+            yaml.dump(
+                {
+                    "node_types": ["X"],
+                    "indexes": "X",  # should be a list
+                    "relationship_types": [],
+                    "patterns": [],
+                    "description": "Schema with non-list indexes",
+                },
+                default_flow_style=False,
+            )
+        )
+        with pytest.raises(ValueError, match="missing or has invalid 'indexes' key"):
+            schema_loader.load_schema("bad_indexes", schemas_dir=str(bad_dir))
+
+    def test_load_schema_index_not_in_node_types(self) -> None:
+        """A schema with 'indexes' entry not in node_types raises ValueError."""
+        bad_dir = Path(self._schemas_dir) / "bad"
+        bad_dir.mkdir()
+        (bad_dir / "foreign_index.yaml").write_text(
+            yaml.dump(
+                {
+                    "node_types": ["X", "Y"],
+                    "indexes": ["Z"],  # Z is not in node_types
+                    "relationship_types": [],
+                    "patterns": [],
+                    "description": "Schema with foreign index",
+                },
+                default_flow_style=False,
+            )
+        )
+        with pytest.raises(ValueError, match="has invalid index entry 'Z'"):
+            schema_loader.load_schema("foreign_index", schemas_dir=str(bad_dir))
+
+    def test_load_schema_valid_indexes(self) -> None:
+        """A schema with valid 'indexes' list parses correctly."""
+        good_dir = Path(self._schemas_dir) / "good"
+        good_dir.mkdir()
+        (good_dir / "good.yaml").write_text(
+            yaml.dump(
+                {
+                    "node_types": ["A", "B", "C"],
+                    "indexes": ["A", "C"],
+                    "relationship_types": [],
+                    "patterns": [],
+                    "description": "Schema with valid indexes",
+                },
+                default_flow_style=False,
+            )
+        )
+        result = schema_loader.load_schema("good", schemas_dir=str(good_dir))
+        assert result is not None
+        assert result["indexes"] == ["A", "C"]
 
 
 # ---------------------------------------------------------------------------

@@ -8,19 +8,19 @@ LLM factory, and graph driver.
 from neo4j_graphrag.components.text_splitters.fixed_size_splitter import FixedSizeSplitter
 from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
 
-from simple_rag.graph.driver import _ensure_vector_index, _get_driver
+from simple_rag.graph.driver import _get_driver
 from simple_rag.llm.factory import _get_embedder, _get_llm
 from simple_rag.schema_loader import build_pipeline_config
 
 # Default text splitter configuration
-_DEFAULT_CHUNK_SIZE = 2800
-_DEFAULT_CHUNK_OVERLAP = 400
+_CHUNK_SIZE = 2800
+_CHUNK_OVERLAP = 400
 
 
 def _get_kg_pipeline(
     datasource_id: str,
-    chunk_size: int = _DEFAULT_CHUNK_SIZE,
-    chunk_overlap: int = _DEFAULT_CHUNK_OVERLAP,
+    chunk_size: int = _CHUNK_SIZE,
+    chunk_overlap: int = _CHUNK_OVERLAP,
 ) -> SimpleKGPipeline:
     """Create a ``SimpleKGPipeline`` for the given datasource_id.
 
@@ -42,9 +42,8 @@ def _get_kg_pipeline(
     llm = _get_llm()
     embedder = _get_embedder()
 
-    # Ensure vector indexes exist
+    # Get driver (indexes are now ensured at server startup, not here)
     driver = _get_driver()
-    _ensure_vector_index(driver)
 
     # Build the pipeline
     pipeline = SimpleKGPipeline(

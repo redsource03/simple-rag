@@ -30,8 +30,9 @@ _SEED_VOCABULARY = SchemaVocabulary(
     relationship_types=["CONTAINS", "DEPENDS_ON"],
 )
 
-# Index names created by driver_module._ensure_vector_index.
-_EXPECTED_INDEX_NAMES = ["chunk_index", "entity_index"]
+# Index names created by driver_module.ensure_all_indexes.
+# For the test schemas, we expect chunk_index plus schema-declared indexes.
+_EXPECTED_INDEX_NAMES = ["chunk_index", "paper_index", "project_index", "system_index"]
 
 
 def _index_names_on_server(graph_driver: Any) -> list[str]:
@@ -73,22 +74,22 @@ class TestDriverSingleton:
 
 
 class TestVectorIndexManagement:
-    def test_ensure_vector_index_creates_indexes_on_real_server(
+    def test_ensure_all_indexes_creates_indexes_on_real_server(
         self, graph_driver: Any
     ) -> None:
-        """_ensure_vector_index creates chunk_index and entity_index.
+        """ensure_all_indexes creates chunk_index and schema-declared indexes.
 
         Existence is verified via SHOW INDEXES on the real database — real
         behavior, not mocks.
         """
-        driver_module._ensure_vector_index(graph_driver)
+        driver_module.ensure_all_indexes(graph_driver)
 
         assert _index_names_on_server(graph_driver) == _EXPECTED_INDEX_NAMES
 
-    def test_ensure_vector_index_is_idempotent(self, graph_driver: Any) -> None:
+    def test_ensure_all_indexes_is_idempotent(self, graph_driver: Any) -> None:
         """A second run does not fail and does not duplicate indexes."""
-        driver_module._ensure_vector_index(graph_driver)
-        driver_module._ensure_vector_index(graph_driver)
+        driver_module.ensure_all_indexes(graph_driver)
+        driver_module.ensure_all_indexes(graph_driver)
 
         assert _index_names_on_server(graph_driver) == _EXPECTED_INDEX_NAMES
 
@@ -146,7 +147,7 @@ class TestGeneratedQueryAgainstSeededGraph:
     ) -> None:
         """VectorCypherRetriever accepts the generated tail against the real
         server (construction validates the index and query shape)."""
-        driver_module._ensure_vector_index(graph_driver)
+        driver_module.ensure_all_indexes(graph_driver)
         retriever = VectorCypherRetriever(
             driver=graph_driver,
             index_name="chunk_index",
