@@ -3,10 +3,10 @@
 Adds a document to the knowledge graph using the SimpleKGPipeline for the
 given datasource_id. Uses schema_loader for datasource validation.
 
-Returns a structured result with entity/relationship/community counts on
-success, or an error dict on failure. The counts are read from the
-extraction stage's result as stored in the pipeline's component store —
-the library's PipelineResult itself carries only the resolver's counts.
+Returns a structured result with entity/relationship counts on success,
+or an error dict on failure. The counts are read from the extraction
+stage's result as stored in the pipeline's component store — the
+library's PipelineResult itself carries only the resolver's counts.
 """
 
 import logging

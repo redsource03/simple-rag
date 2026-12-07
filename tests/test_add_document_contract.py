@@ -125,16 +125,11 @@ class TestStoreKeyFormatContract:
         decision can be revisited: the tool could then drop the internals
         walk entirely.
         """
-        fields = getattr(PipelineResult, "__dataclass_fields__", None)
         # PipelineResult is a pydantic BaseModel, not a dataclass.
-        model_fields = getattr(PipelineResult, "model_fields", None)
-        if fields is not None:
-            assert "run_id" in fields
-        else:
-            assert model_fields is not None, "PipelineResult has no discoverable fields"
-            assert "run_id" in model_fields
-            # The documented shape: only the final/leaf results are exposed.
-            assert "result" in model_fields
+        fields = PipelineResult.model_fields
+        assert "run_id" in fields
+        # The documented shape: only the final/leaf results are exposed.
+        assert "result" in fields
 
 
 class TestTemplateComponentContract:
