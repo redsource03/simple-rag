@@ -58,17 +58,20 @@ class TestPerSchemaVariation:
 
 class TestHopClamping:
     @pytest.mark.parametrize(
-        ("requested", "expected"),
-        [(-5, MIN_HOPS), (0, MIN_HOPS), (1, "1..1"), (2, "1..2"), (MAX_HOPS, "1..4"), (99, "1..4")],
+        ("requested", "expected_range"),
+        [
+            (-5, f"{MIN_HOPS}..{MIN_HOPS}"),
+            (0, f"{MIN_HOPS}..{MIN_HOPS}"),
+            (1, "1..1"),
+            (2, "1..2"),
+            (MAX_HOPS, "1..4"),
+            (99, "1..4"),
+        ],
     )
-    def test_clamped_to_bounds(self, requested: int, expected: object) -> None:
+    def test_clamped_to_bounds(self, requested: int, expected_range: str) -> None:
         vocab = SchemaVocabulary(node_types=["A"], relationship_types=["R"])
         query = generate_retrieval_query(schema_vocabulary=vocab, max_hops=requested)
-        if isinstance(expected, int):
-            # Clamped to MIN_HOPS: the lower bound of the quantified range.
-            assert f"*{MIN_HOPS}..{MIN_HOPS}" in query
-        else:
-            assert f"*{expected}" in query
+        assert f"*{expected_range}" in query
 
     def test_effective_max_hops_matches_generator_constants(self) -> None:
         """The public clamp helper agrees with the query it reports on."""
