@@ -2,7 +2,7 @@
 
 Exports:
     - driver._get_driver()
-    - driver._ensure_vector_index()
+    - driver.ensure_all_indexes()
     - pipeline._get_kg_pipeline(datasource_id)
     - query_generator.generate_retrieval_query()
 """
