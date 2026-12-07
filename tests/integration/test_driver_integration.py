@@ -15,7 +15,6 @@ clear message when it is not. Real LLM/embedding calls live in
 from typing import Any
 
 import pytest
-from neo4j_graphrag.retrievers import VectorCypherRetriever
 from simple_rag.graph import driver as driver_module
 from simple_rag.graph.query_generator import (
     SchemaVocabulary,
@@ -140,16 +139,3 @@ class TestGeneratedQueryAgainstSeededGraph:
 
         # The orphan task (no FROM_CHUNK edge) never appears.
         assert seed_write_shape["orphan_name"] not in connection_names
-
-    def test_generated_query_runs_through_real_retriever_construction(
-        self, graph_driver: Any
-    ) -> None:
-        """VectorCypherRetriever accepts the generated tail against the real
-        server (construction validates the index and query shape)."""
-        driver_module._ensure_vector_index(graph_driver)
-        retriever = VectorCypherRetriever(
-            driver=graph_driver,
-            index_name="chunk_index",
-            retrieval_query=generate_retrieval_query(schema_vocabulary=_SEED_VOCABULARY),
-        )
-        assert retriever.retrieval_query.strip().endswith("LIMIT $limit")

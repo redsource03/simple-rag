@@ -38,18 +38,6 @@ def set_mcp_server(server: FastMCP) -> None:
     _mcp_server = server
 
 
-def _extraction_store(pipeline: Any) -> Any:
-    """Return the pipeline's component store (where stage results are kept).
-
-    The store lives behind library internals — ``SimpleKGPipeline.runner``
-    is a ``PipelineRunner`` whose ``pipeline`` attribute is the underlying
-    ``Pipeline``, which owns the store. This accessor is the single place
-    that walk is spelled out: a library upgrade that moves it breaks here
-    (and only here), not scattered through the tool's logic.
-    """
-    return pipeline.runner.pipeline.store
-
-
 def _count_extraction(
     pipeline: Any, result: Any, datasource_id: Optional[str] = None
 ) -> dict[str, int]:
@@ -61,6 +49,12 @@ def _count_extraction(
     ``{run_id}:{component}``. Nodes and relationships labeled as lexical
     graph scaffold are excluded — they are ingestion structure, not
     extraction output.
+
+    The store lives behind library internals: ``SimpleKGPipeline.runner``
+    is a ``PipelineRunner`` whose ``pipeline`` attribute is the underlying
+    ``Pipeline``, which owns the store. That walk is spelled out inline
+    below: a library upgrade that moves it breaks here (and only here),
+    not scattered through the tool's logic.
 
     Args:
         pipeline: The ``SimpleKGPipeline`` that produced *result*.
@@ -79,17 +73,15 @@ def _count_extraction(
     try:
         # PipelineResult carries no component results; the component store
         # on the pipeline that produced it does (keyed "{run_id}:{stage}").
-        extracted = _extraction_store(pipeline).all().get(
-            f"{result.run_id}:{_EXTRACTOR_COMPONENT}"
-        )
+        store = pipeline.runner.pipeline.store
+        extracted = store.all().get(f"{result.run_id}:{_EXTRACTOR_COMPONENT}")
         nodes = (extracted or {}).get("nodes") or []
-        entity_nodes = [
-            node
+        entities = sum(
+            1
             for node in nodes
             if (node.get("label") if isinstance(node, dict) else None)
             not in _LEXICAL_NODE_LABELS
-        ]
-        entities = len(entity_nodes)
+        )
         rels = (extracted or {}).get("relationships") or []
         relationships = sum(
             1
@@ -122,7 +114,7 @@ async def add_document(
     source: Optional[str] = None,
     tags: Optional[list[str]] = None,
 ) -> dict[str, Any]:
-    """Add a document to the knowledge graph via SimpleKGPipeline.
+    """Add a document to the knowledge graph via the SimpleKGPipeline.
 
     Args:
         datasource_id: The schema identifier (e.g., ``"tech-architecture"``).
