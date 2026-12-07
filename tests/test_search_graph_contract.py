@@ -141,30 +141,29 @@ class TestSchemaVocabularyInQuery:
 
 
 class TestNeighborRestriction:
-    def test_typed_neighbors_are_restricted_to_schema_node_types(
+    def test_neighbors_are_restricted_to_schema_node_types(
         self, generated_query: str
     ) -> None:
-        """The schema-typed branch restricts neighbor labels to the schema's
-        node types as a quoted label list, so Document/Chunk nodes cannot be
-        reported as typed neighbors (Spec: neighbors restricted to schema
-        node types). A pipe-joined string would match no real label."""
+        """The traversal restricts neighbor labels to the schema's node types
+        as a quoted label list, so Document/Chunk nodes cannot be reported as
+        typed neighbors (Spec: neighbors restricted to schema node types). A
+        pipe-joined string would match no real label."""
         assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" in (
-            generated_query
-        )
-        assert "any(l IN labels(src) WHERE l IN ['Task', 'Milestone'])" in (
             generated_query
         )
         assert "['Task|Milestone']" not in generated_query
 
-    def test_typed_branch_anchored_to_matched_chunk(
+    def test_entity_traversal_anchored_and_label_restricted(
         self, generated_query: str
     ) -> None:
-        """The schema-typed branch anchors src to the vector-matched chunk via
-        FROM_CHUNK (the library's write-shape edge), so typed-neighbor
-        collection is per-chunk, not a graph-wide scan."""
-        assert f"MATCH (src)-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)" in (
+        """The traversal anchors entities to the vector-matched chunk via
+        FROM_CHUNK (the library's write-shape edge) with a label-restricted
+        source, so typed-neighbor collection is per-chunk, not a graph-wide
+        scan."""
+        assert f"(e)-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)" in (
             generated_query
         )
+        assert "WHERE e:(Task|Milestone)" in generated_query
 
     def test_entity_type_filter_narrows_the_restriction(self) -> None:
         query = generate_retrieval_query(

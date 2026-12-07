@@ -37,11 +37,15 @@ vocabulary (node_types, relationship_types only; patterns are never used for
 query construction). The generator:
 
 - targets the ingestion pipeline's actual write shape (FROM_DOCUMENT /
-  FROM_CHUNK / schema-typed entities): the document branch keeps its
-  historical unrestricted neighbor traversal, UNIONed with a schema-typed
-  branch that restricts both endpoints (source and neighbor) to the schema's
-  node types via one quantified relationship, so Document/Chunk nodes cannot
-  masquerade as typed neighbors;
+  FROM_CHUNK / schema-typed entities) as a single-branch traversal: one
+  quantified relationship pattern that alternates the schema's
+  relationship types (`[:CONTAINS|DEPENDS_ON*1..N]`), anchored to the
+  vector-matched chunk via FROM_CHUNK and restricted to the schema's active
+  node types, so Document/Chunk nodes cannot masquerade as typed neighbors;
+  the shape is deliberately not a CALL subquery with UNIONed branches —
+  Neo4j 5.x scopes CALL subqueries and executes UNION branches
+  independently, so the base query's bindings cannot cross the boundary and
+  ORDER BY after a CALL subquery is a syntax error;
 - validates every interpolated token as a strict Cypher identifier and
   refuses to build a query from an empty vocabulary;
 - clamps neighbor traversal to 1..max_hops hops, max_hops clamped to

@@ -26,7 +26,7 @@ _IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
 
 # Write-shape constants the pipeline (neo4j-graphrag 1.24.0 lexical graph)
 # writes; FROM_CHUNK is the edge tying an entity node back to its chunk, so
-# both UNION branches anchor entity traversal to the vector-matched node
+# the generated query anchors entity traversal to the vector-matched node
 # through it.
 _NODE_TO_CHUNK_RELATIONSHIP_TYPE = "FROM_CHUNK"
 
@@ -45,9 +45,9 @@ class SchemaVocabulary(NamedTuple):
     relationship_types: Sequence[str]
 
 
-# Both UNION branches of the generated query collect neighbor connections
-# with this identical clause; keeping a single copy prevents the two
-# branches from drifting apart.
+# The generated query collects neighbor connections with this clause; it is
+# kept as a named constant so the collect expression cannot drift away from
+# the shape the RETURN clause expects.
 _COLLECT_CONNECTIONS = """collect(DISTINCT {
          name: neighbor.name,
          type: [l IN labels(neighbor) WHERE l <> "__Entity__"][0],
@@ -158,22 +158,26 @@ def generate_retrieval_query(
     The vector search base query binds the matched chunk node as ``node``
     with a ``score`` field; the retrieval query is appended to it.
 
-    The query is a CALL subquery unioning two branches with the same RETURN
-    shape (``chunk_text``, ``document_title``, ``entity_name``,
-    ``entity_type``, ``entity_description``, ``connections``, ``score``),
-    followed by ``ORDER BY score DESC LIMIT $limit`` (the historical row cap,
-    applied once to the whole result):
+    The query is a single-branch traversal ending in the shared RETURN shape
+    (``chunk_text``, ``document_title``, ``entity_name``, ``entity_type``,
+    ``entity_description``, ``connections``, ``score``) followed by
+    ``ORDER BY score DESC LIMIT $limit`` (the historical row cap, applied
+    once to the whole result):
 
-      1. Document branch: the parent Document and the entities attached to
-         the matched chunk, with their neighbors (the historical shape;
-         neighbors may carry any label, minus the base ``__Entity__`` from
-         reported types).
-      2. Schema-typed branch: anchored to the matched chunk via
-         ``(src)-[:FROM_CHUNK]->(node)``, then neighbors reached through
-         the schema's relationship types up to ``max_hops``, restricted to
-         the schema's active node types on both endpoints — Document,
-         Chunk and other library-internal labels cannot be reported as
-         typed neighbors.
+      * the parent Document via ``(node)-[:FROM_DOCUMENT]->(doc)``,
+      * the entities attached to the matched chunk via
+        ``(e)-[:FROM_CHUNK]->(node)``, restricted to the schema's active
+        entity labels,
+      * their neighbors reached through the schema's relationship types up
+        to ``max_hops``, restricted to the schema's active node types so
+        Document, Chunk and other library-internal labels cannot be
+        reported as typed neighbors.
+
+    The shape is deliberately a single traversal, not a CALL subquery with
+    UNIONed branches: Neo4j 5.x runs CALL subqueries in their own scope and
+    each UNION branch independently, so the base query's ``node``/``score``
+    bindings cannot cross that boundary and ORDER BY after a CALL subquery is
+    a syntax error — the generated query would not compile.
 
     Args:
         schema_vocabulary: The schema's node_types and relationship_types.
@@ -214,7 +218,6 @@ def generate_retrieval_query(
     )
 
     return f"""
-CALL () {{
 OPTIONAL MATCH (node)-[:FROM_DOCUMENT]->(doc:Document)
 
 OPTIONAL MATCH (e)-[:{_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)
@@ -222,6 +225,7 @@ WHERE e:({entity_label_alternation})
 
 OPTIONAL MATCH path = (e)-[:{rel_type_alternation}*1..{safe_hops}]-(neighbor)
 WHERE neighbor <> e
+  AND any(l IN labels(neighbor) WHERE l IN [{entity_label_list}])
 
 WITH node, score, doc, e,
      {_COLLECT_CONNECTIONS}
@@ -236,30 +240,6 @@ RETURN node.text AS chunk_text,
        e.description AS entity_description,
        connections,
        score
-
-UNION
-
-MATCH (node)
-MATCH (src)-[:{_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)
-MATCH path = (src)-[:{rel_type_alternation}*1..{safe_hops}]-(neighbor)
-WHERE neighbor <> node
-  AND any(l IN labels(src) WHERE l IN [{entity_label_list}])
-  AND any(l IN labels(neighbor) WHERE l IN [{entity_label_list}])
-
-WITH node, score,
-     {_COLLECT_CONNECTIONS}
-
-WITH node, score,
-     [c IN raw_connections WHERE c.name IS NOT NULL] AS connections
-
-RETURN node.text AS chunk_text,
-       NULL AS document_title,
-       NULL AS entity_name,
-       NULL AS entity_type,
-       NULL AS entity_description,
-       connections,
-       score
-}}
 ORDER BY score DESC
 LIMIT $limit
 """

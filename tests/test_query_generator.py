@@ -7,7 +7,7 @@ Covers:
  - Identifier validation failures (injection-resistant)
  - Empty-vocabulary rejection
  - entity_types validation, warning-and-passthrough for unknown labels
- - Neighbor restriction to schema node types (Spec: typed-neighbor branch)
+ - Neighbor restriction to schema node types (Spec: single-branch traversal)
 
 The shared vocabulary fixture lives in tests/conftest.py so this suite and
 the write-shape contract suite cannot drift apart.
@@ -206,30 +206,31 @@ class TestEntityTypesFilter:
 
 
 class TestNeighborRestriction:
-    def test_typed_branch_restricts_neighbor_and_source_labels(
+    def test_traversal_restricts_neighbor_labels_to_schema_types(
         self, vocabulary: SchemaVocabulary
     ) -> None:
-        """The schema-typed UNION branch restricts both endpoints to the
+        """The single-branch traversal restricts neighbor labels to the
         schema's node types as a quoted label list — a pipe-joined string
         like 'Task|Milestone' would never match any real label."""
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" in query
-        assert "any(l IN labels(src) WHERE l IN ['Task', 'Milestone'])" in query
 
-    def test_typed_branch_never_matches_pipe_joined_string(
+    def test_traversal_never_matches_pipe_joined_string(
         self, vocabulary: SchemaVocabulary
     ) -> None:
         """Regression: the broken form l IN ['Task|Milestone'] must not return."""
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "['Task|Milestone']" not in query
 
-    def test_typed_branch_is_anchored_to_matched_chunk(
+    def test_entity_traversal_is_anchored_to_matched_chunk(
         self, vocabulary: SchemaVocabulary
     ) -> None:
-        """The schema-typed branch anchors src to the vector-matched node via
-        FROM_CHUNK, so it never scans the whole graph (Critical-2 regression)."""
+        """Entity traversal is anchored to the vector-matched node via
+        FROM_CHUNK, so it never scans the whole graph (Critical-2 regression).
+        The entity source is label-restricted by the same filter."""
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
-        assert "MATCH (src)-[:FROM_CHUNK]->(node)" in query
+        assert "(e)-[:FROM_CHUNK]->(node)" in query
+        assert "WHERE e:(Task|Milestone)" in query
 
     def test_narrowed_entity_types_narrow_the_restriction(
         self, vocabulary: SchemaVocabulary
@@ -240,11 +241,21 @@ class TestNeighborRestriction:
         assert "any(l IN labels(neighbor) WHERE l IN ['Task'])" in query
         assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" not in query
 
-    def test_document_branch_keeps_unrestricted_neighbors(
+    def test_neighbor_traversal_keeps_self_loop_guard(
         self, vocabulary: SchemaVocabulary
     ) -> None:
-        """The document branch's neighbor traversal keeps its historical,
-        unrestricted shape (neighbor <> e only)."""
+        """The neighbor traversal keeps the self-loop guard (neighbor <> e)."""
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "OPTIONAL MATCH path = (e)-[:CONTAINS|DEPENDS_ON*1..2]-(neighbor)" in query
         assert "WHERE neighbor <> e" in query
+
+    def test_query_is_a_single_branch_traversal(self, vocabulary: SchemaVocabulary) -> None:
+        """CRITICAL-1 regression: Neo4j 5.x runs CALL subqueries in their own
+        scope and executes UNION branches independently — the base query's
+        node/score bindings cannot cross that boundary, and ORDER BY after a
+        CALL subquery is a syntax error. The generated query must be a single
+        traversal ending in ORDER BY ... LIMIT $limit."""
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "CALL" not in query
+        assert "UNION" not in query
+        assert query.strip().endswith("LIMIT $limit")
