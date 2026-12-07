@@ -73,9 +73,11 @@ This glossary captures the domain terminology for simple-rag.
 
 ## Knowledge Graph
 
-- **Schema:** A predefined YAML file that defines the vocabulary of a domain: its entity types, relationship types, and extraction patterns. Schemas are chosen by data source
+- **Schema:** A predefined YAML file that configures how a domain's knowledge graph is structured: its vocabulary (entity types, relationship types, extraction patterns) and its structure settings (e.g. which Node Type labels are indexed). Schemas are chosen by data source
 - **Data Source:** The body of documents being indexed, identified by a data source id. The data source id selects which schema governs ingestion and search; an absent data source id means the default schema.
 - **Entity:** A concept extracted from text by the LLM, typed by the schema's vocabulary. Entities are deduplicated by the entity resolution step.
+- **Node Label:** Every entity is stored with two labels: the library's marker label `__Entity__` and its Node Type from the schema. The Node Type label identifies the entity's type; `__Entity__` is internal to the library. Vector indexes target Node Type labels, never `__Entity__`.
+- **Schema Index:** A vector index over one Node Type label, declared in a schema's `indexes` list (every entry must be one of the schema's node types). Schemas declare Node Type indexes: a label is indexed only if some schema declares it, and schemas declaring the same label share one index. Chunk retrieval is separate: Chunk nodes are created by every ingestion regardless of schema, so the chunk index is always ensured unconditionally.
 - **Entity Resolution:** The step that merges duplicate entities extracted from chunks, based on name matching.
 - **Graph Augmentation:** The enrichment of vector search results with knowledge-graph context (parent document, entities from the matched chunk, neighboring entities).
 - **Dropped Chunk:** A chunk whose extraction failed validation and was discarded rather than raising. Tracked as an ingestion metric so data loss stays visible.
