@@ -25,6 +25,10 @@ from simple_rag.graph import driver as driver_module
 # version the development database actually runs.
 NEO4J_TEST_IMAGE = "neo4j:5.23.0"
 
+# The container's database name (the default Neo4j database), used wherever
+# test setup, cleanup, or seeding opens a session against the container.
+NEO4J_DATABASE = "neo4j"
+
 # Env vars redirected to the container (the single test seam), mapped to the
 # Neo4jConnection field each one carries.
 _NEO4J_ENV_VARS = {
@@ -122,19 +126,18 @@ def neo4j_container() -> Iterator[Any]:
 @pytest.fixture(scope="session")
 def neo4j_connection(neo4j_container: Any) -> Neo4jConnection:
     """Connection details for the session container."""
-    return Neo4jConnection(
-        uri=neo4j_container.get_connection_url(),
-        database="neo4j",
-        username=neo4j_container.username,
-        password=neo4j_container.password,
-    )
+    return _connection_from(neo4j_container)
 
 
 def _connection_from(container: Any) -> Neo4jConnection:
-    """Neo4jConnection built straight from a container (session or function scope)."""
+    """Neo4jConnection built straight from a container (session or function scope).
+
+    The single place a container's connection details are assembled; both
+    the session fixture and the cleanup helper go through it.
+    """
     return Neo4jConnection(
         uri=container.get_connection_url(),
-        database="neo4j",
+        database=NEO4J_DATABASE,
         username=container.username,
         password=container.password,
     )
@@ -196,7 +199,7 @@ def _run_cleanup(container: Any) -> None:
     """Detach-delete every node in the container's database."""
     driver = _connection_from(container).driver()
     try:
-        with driver.session(database="neo4j") as session:
+        with driver.session(database=NEO4J_DATABASE) as session:
             session.run("MATCH (n) DETACH DELETE n")
     finally:
         driver.close()
@@ -251,7 +254,7 @@ def seed_write_shape(graph_driver: Any) -> dict[str, Any]:
     CREATE (task)-[:CONTAINS]->(milestone)
     RETURN doc.title AS doc_title, chunk.text AS chunk_text
     """
-    with graph_driver.session(database="neo4j") as session:
+    with graph_driver.session(database=NEO4J_DATABASE) as session:
         session.run(setup_cypher, **seed)
     return seed
 
@@ -290,3 +293,19 @@ def _require_container_for_integration_tests(
     """
     if _DOCKER_UNAVAILABLE and "integration" in request.keywords:
         pytest.skip(_DOCKER_SKIP_REASON)
+
+
+@pytest.fixture(autouse=True)
+def _pin_ollama_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Enforce the local-Ollama-only rule for every test in this package.
+
+    The provider is chosen from LLM_PROVIDER / EMBEDDING_PROVIDER at call
+    time, so a developer whose .env selects a cloud provider would otherwise
+    run the "LLM-gated" suite against it with their API key. The gated suite
+    pins both providers to the local Ollama, per the spec's requirement; the
+    production default is already "ollama", so this only overrides an
+    explicit developer choice.
+    """
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    yield

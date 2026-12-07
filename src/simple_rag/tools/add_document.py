@@ -68,12 +68,13 @@ def _count_extraction(
         datasource_id: Optional datasource identifier, for failure logs.
 
     Returns:
-        A dict with ``entities``, ``relationships`` and ``communities``
-        keys (counts are best-effort: an unreachable store yields zeros).
+        A dict with ``entities`` and ``relationships`` keys (counts are
+        best-effort: an unreachable store yields zeros). Community detection
+        is not part of the SimpleKGPipeline template, so no community count
+        is reported.
     """
     entities = 0
     relationships = 0
-    communities = 0
 
     try:
         # PipelineResult carries no component results; the component store
@@ -111,9 +112,7 @@ def _count_extraction(
         entities = 0
         relationships = 0
 
-    # Community detection is not part of the SimpleKGPipeline template, so
-    # there are never communities to report.
-    return {"entities": entities, "relationships": relationships, "communities": communities}
+    return {"entities": entities, "relationships": relationships}
 
 
 async def add_document(
@@ -139,7 +138,6 @@ async def add_document(
                 "title": str,
                 "entities_extracted": int,
                 "relationships_extracted": int,
-                "communities_found": int,
                 "source": str | None,
                 "tags": list[str],
                 "message": str,
@@ -165,10 +163,9 @@ async def add_document(
             "title": title,
             "entities_extracted": counts["entities"],
             "relationships_extracted": counts["relationships"],
-            "communities_found": counts["communities"],
             "source": source,
             "tags": tags or [],
-            "message": "Extracted entities and relationships, built community summaries",
+            "message": "Extracted entities and relationships",
         }
 
     except ValueError as exc:

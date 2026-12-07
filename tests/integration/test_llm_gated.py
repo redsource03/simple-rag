@@ -82,12 +82,11 @@ class TestAddDocumentSearchRoundTrip:
         # document_title field), so the ingested document's identity must
         # appear in every result. The library's default record formatter
         # stringifies the whole record, so the exact title is asserted in
-        # the content — never fuzzy extracted-text matching.
+        # the content. No assertion depends on how the LLM renders entity
+        # names or any other extracted text — per the spec, never assert on
+        # extracted text wording.
         results = search_result["results"]
         result_contents = [str(r["content"]) for r in results]
         assert all(
             _GATED_DOCUMENT_TITLE in content for content in result_contents
         ), f"every result must reference the ingested document: {result_contents}"
-        assert any(
-            "Kickoff Milestone" in content for content in result_contents
-        ), f"no result references the ingested Kickoff Milestone: {result_contents}"

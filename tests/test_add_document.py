@@ -11,9 +11,13 @@ Covers:
 
 import asyncio
 import logging
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from simple_rag.tools.add_document import _count_extraction
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -87,22 +91,29 @@ def _patched_pipeline(pipeline: Any) -> Iterator[None]:
         yield
 
 
-@contextmanager
-def _captured_logs(level: int) -> Iterator[list[logging.LogRecord]]:
-    """Capture simple_rag.tools.add_document log records at *level* or above."""
-    records: list[logging.LogRecord] = []
+def _store_failing_pipeline() -> MagicMock:
+    """Pipeline mock whose component store raises on every read.
 
-    class _Collector(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
+    Shared by the failure-path tests: the store error makes
+    ``_count_extraction`` fall back to zeros and log the drift.
+    """
+    pipeline = MagicMock()
+    pipeline.runner.pipeline.store.all.side_effect = RuntimeError("store gone")
+    return pipeline
 
-    handler = _Collector(level)
-    logger = logging.getLogger("simple_rag.tools.add_document")
-    logger.addHandler(handler)
-    try:
-        yield records
-    finally:
-        logger.removeHandler(handler)
+
+def _failing_run_result(**kwargs: Any) -> dict[str, Any]:
+    """Run add_document against a pipeline whose run_async raises, and return
+    the tool's error result."""
+    from simple_rag.tools.add_document import add_document
+
+    mock_pipeline = MagicMock()
+    mock_pipeline.run_async = AsyncMock(side_effect=Exception(kwargs.pop("message")))
+    with patch(
+        "simple_rag.tools.add_document._get_kg_pipeline",
+        return_value=mock_pipeline,
+    ):
+        return asyncio.run(add_document(**kwargs))
 
 
 def _run_add_document(**kwargs: Any) -> dict[str, Any]:
@@ -135,8 +146,11 @@ class TestAddDocumentSuccess:
         assert result["status"] == "success"
         assert result["entities_extracted"] == 5
         assert result["relationships_extracted"] == 8
-        # Community detection is not part of the pipeline template.
-        assert result["communities_found"] == 0
+        # Community detection is not part of the pipeline template, so the
+        # success payload carries no community field and the message makes
+        # no community claim.
+        assert "communities_found" not in result
+        assert "communit" not in result["message"].lower()
         assert result["source"] == "https://example.com"
         assert result["tags"] == ["test"]
         assert result["title"] == "Test Doc"
@@ -195,7 +209,6 @@ class TestCountExtraction:
     def test_counts_exclude_lexical_scaffold(self) -> None:
         """Document/Chunk nodes and FROM_DOCUMENT/FROM_CHUNK/NEXT_CHUNK edges
         are ingestion scaffold, not extraction output."""
-        from simple_rag.tools.add_document import _count_extraction
 
         pipeline = MagicMock()
         pipeline.runner.pipeline.store.all.return_value = {
@@ -220,11 +233,10 @@ class TestCountExtraction:
 
         counts = _count_extraction(pipeline, result)
 
-        assert counts == {"entities": 2, "relationships": 2, "communities": 0}
+        assert counts == {"entities": 2, "relationships": 2}
 
     def test_counts_are_zero_when_extractor_result_missing(self) -> None:
         """A store without the extractor stage yields zero counts (not an error)."""
-        from simple_rag.tools.add_document import _count_extraction
 
         pipeline = MagicMock()
         pipeline.runner.pipeline.store.all.return_value = {}
@@ -233,41 +245,34 @@ class TestCountExtraction:
 
         counts = _count_extraction(pipeline, result)
 
-        assert counts == {"entities": 0, "relationships": 0, "communities": 0}
+        assert counts == {"entities": 0, "relationships": 0}
 
     def test_count_failure_does_not_break_tool(self) -> None:
         """An unreachable component store yields zeros instead of raising."""
-        from simple_rag.tools.add_document import _count_extraction
-
-        pipeline = MagicMock()
-        pipeline.runner.pipeline.store.all.side_effect = RuntimeError("store gone")
+        pipeline = _store_failing_pipeline()
         result = MagicMock()
         result.run_id = "run-1"
 
         counts = _count_extraction(pipeline, result)
 
-        assert counts == {"entities": 0, "relationships": 0, "communities": 0}
+        assert counts == {"entities": 0, "relationships": 0}
 
-    def test_count_failure_is_logged_with_context(self) -> None:
+    def test_count_failure_is_logged_with_context(self, caplog: pytest.LogCaptureFixture) -> None:
         """The swallowed store failure is logged with request context, so a
         library upgrade that changes the store shape is diagnosable instead
         of silently reporting zero entities forever."""
-        from simple_rag.tools.add_document import _count_extraction
-
-        pipeline = MagicMock()
-        pipeline.runner.pipeline.store.all.side_effect = RuntimeError("store gone")
+        pipeline = _store_failing_pipeline()
         result = MagicMock()
         result.run_id = "run-1"
 
-        with _captured_logs(logging.WARNING) as records:
+        with caplog.at_level(logging.WARNING, logger="simple_rag.tools.add_document"):
             counts = _count_extraction(pipeline, result, datasource_id="project-plan")
 
         assert counts["entities"] == 0
-        warnings = [r for r in records if r.levelno == logging.WARNING]
-        assert warnings, "expected a warning log for the failed count read"
-        record = warnings[0]
-        assert "project-plan" in record.getMessage()
-        assert record.exc_info is not None, "expected the exception traceback to be logged"
+        assert "project-plan" in caplog.text
+        assert any(r.exc_info is not None for r in caplog.records), (
+            "expected the exception traceback to be logged"
+        )
 
     def test_extraction_store_accessor_walks_to_component_store(self) -> None:
         """The accessor is the single place the store walk is spelled out."""

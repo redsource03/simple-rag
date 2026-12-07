@@ -4,9 +4,18 @@
 
 Accepted (2026-12-07). Amended (2026-12-08) after the code-review pass on
 PR #20: the obsolete `NEO4J_TEST_URI` compile-guard file was replaced by
-container-backed integration tests, and the unrequested logging pass on
-`add_document` was reverted (the extraction-count fix stays — the spec's
-nonzero-count assertion requires it).
+container-backed integration tests, and the unrequested `add_document`
+lifecycle-logging pass was reverted (the extraction-count fix stays — the
+spec's nonzero-count assertion requires it).
+
+Amended again (2026-12-08) after the second code-review pass: the
+extraction-count reading in `add_document` is tracked as a follow-up issue
+(see Consequences); the success payload no longer carries a community count
+(community detection is not part of the pipeline template, so the field was
+always zero and the message claimed work that never happened); and the LLM
+gate now pins both providers to local Ollama for every test in the
+integration package, so a developer `.env` selecting a cloud provider cannot
+leak into the gated suite.
 
 ## Context
 
@@ -44,9 +53,12 @@ and gate real LLM/embedding calls behind an environment variable.
 5. **LLM gating via `SIMPLE_RAG_TEST_LLM=1`.** The default run is unit +
    integration tests. Tests making real LLM/embedding calls are marked `llm`
    and additionally require the flag; when enabled, only local Ollama is used
-   (no cloud provider, no API key). When enabled but Ollama is unreachable,
-   the tests fail loudly by surfacing the tool's structured error string — a
-   broken test environment is never mistaken for a pass.
+   (no cloud provider, no API key) — an autouse fixture pins
+   `LLM_PROVIDER`/`EMBEDDING_PROVIDER` to `"ollama"` for every test in the
+   integration package, overriding any cloud provider a developer's `.env`
+   may select. When enabled but Ollama is unreachable, the tests fail loudly
+   by surfacing the tool's structured error string — a broken test
+   environment is never mistaken for a pass.
 6. **Marker vocabulary.** `integration` (container-backed, run by default)
    and `llm` (real-LLM, opt-in). The unused `live` marker was removed: no
    test used it, and its `NEO4J_TEST_URI` convention duplicated what the
@@ -91,6 +103,22 @@ and gate real LLM/embedding calls behind an environment variable.
   gated test run caught the APOC dependency (the writer falls back to
   `apoc.create.addLabels` on Neo4j 5.23, matching docker-compose's
   `NEO4J_PLUGINS`), so the test container enables the APOC plugin too.
+
+  **Clarification (second code-review pass):** the revert mentioned above
+  covered only the unrequested lifecycle-logging pass (started/finished/
+  rejected/failed logs around the tool call). One warning remains in
+  `add_document` on purpose: the count read in `_count_extraction` is
+  best-effort, so a store read failure is logged with request context and
+  reported as zeros rather than failing the tool. That warning is part of
+  the count fix, not the reverted logging pass.
+
+  **Follow-up split (second code-review pass):** reading the counts through
+  the library's undocumented internals (`runner.pipeline.store`, the
+  `{run_id}:{component}` key convention) goes beyond this issue's test-only
+  mandate and changes the tool's observable output semantics. It is tracked
+  as its own issue (#21 — harden `add_document` extraction counts behind a
+  documented seam); this issue keeps the minimal count fix the gated test
+  requires.
 - The gated suite also confirmed `search()` returns record-string content
   (the library's default formatter stringifies the whole record); the
   end-to-end test therefore asserts the ingested document's title and
