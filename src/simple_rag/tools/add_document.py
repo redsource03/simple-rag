@@ -9,11 +9,14 @@ extraction stage's result as stored in the pipeline's component store —
 the library's PipelineResult itself carries only the resolver's counts.
 """
 
+import logging
 from typing import Any, Optional
 
 from fastmcp import FastMCP
 
 from simple_rag.graph.pipeline import _get_kg_pipeline
+
+logger = logging.getLogger(__name__)
 
 # The MCP server instance is injected by the caller (main.py or mcp_server.py).
 # This module is imported after the server is created so the decorator works.
@@ -35,7 +38,9 @@ def set_mcp_server(server: FastMCP) -> None:
     _mcp_server = server
 
 
-def _count_extraction(pipeline: Any, result: Any) -> dict[str, int]:
+def _count_extraction(
+    pipeline: Any, result: Any, datasource_id: Optional[str] = None
+) -> dict[str, int]:
     """Read entity/relationship counts from the extraction stage's result.
 
     The library's ``PipelineResult`` only exposes the final components'
@@ -48,6 +53,7 @@ def _count_extraction(pipeline: Any, result: Any) -> dict[str, int]:
     Args:
         pipeline: The ``SimpleKGPipeline`` that produced *result*.
         result: The ``PipelineResult`` returned by ``run_async``.
+        datasource_id: Optional datasource identifier, for failure logs.
 
     Returns:
         A dict with ``entities``, ``relationships`` and ``communities``
@@ -79,7 +85,16 @@ def _count_extraction(pipeline: Any, result: Any) -> dict[str, int]:
         )
     except Exception:
         # Count reporting must never fail the tool; an unreachable store
-        # (e.g. a mocked pipeline in tests) simply yields zeros.
+        # (e.g. a mocked pipeline in tests) simply yields zeros. Log the
+        # drift so a library upgrade that changes the store shape is
+        # diagnosable instead of silently reporting zero entities forever.
+        logger.warning(
+            "could not read extraction counts from the component store; "
+            "reporting zeros (datasource_id=%r, run_id=%r)",
+            datasource_id,
+            getattr(result, "run_id", None),
+            exc_info=True,
+        )
         entities = 0
         relationships = 0
 
@@ -124,13 +139,29 @@ async def add_document(
             }
     """
     try:
+        logger.info(
+            "add_document started: datasource_id=%r, title=%r, content_length=%d",
+            datasource_id,
+            title,
+            len(content),
+        )
+
         # _get_kg_pipeline validates datasource_id via schema_loader internally
         kg_pipeline = _get_kg_pipeline(datasource_id)
 
         # Run the knowledge graph pipeline on the text
         result = await kg_pipeline.run_async(text=content)
 
-        counts = _count_extraction(kg_pipeline, result)
+        counts = _count_extraction(kg_pipeline, result, datasource_id)
+
+        logger.info(
+            "add_document finished: datasource_id=%r, title=%r, "
+            "entities=%d, relationships=%d",
+            datasource_id,
+            title,
+            counts["entities"],
+            counts["relationships"],
+        )
 
         return {
             "status": "success",
@@ -145,6 +176,12 @@ async def add_document(
 
     except ValueError as exc:
         # Invalid datasource_id — schema not found
+        logger.warning(
+            "add_document rejected: datasource_id=%r, title=%r — %s",
+            datasource_id,
+            title,
+            exc,
+        )
         return {
             "status": "error",
             "title": title,
@@ -153,6 +190,11 @@ async def add_document(
 
     except Exception as exc:
         # Any pipeline error (Neo4j connection, LLM failure, etc.)
+        logger.exception(
+            "add_document failed: datasource_id=%r, title=%r",
+            datasource_id,
+            title,
+        )
         return {
             "status": "error",
             "title": title,

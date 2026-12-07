@@ -7,10 +7,14 @@ Covers:
 - Invalid datasource_id error (ValueError from schema_loader)
 - Pipeline error handling (exception propagation)
 - Tags/source default handling
+- Request-context logging on success and failure (observability)
 """
 
 import asyncio
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -228,6 +232,118 @@ class TestCountExtraction:
         counts = _count_extraction(pipeline, result)
 
         assert counts == {"entities": 0, "relationships": 0, "communities": 0}
+
+    def test_count_failure_is_logged_with_context(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The swallowed store failure is logged with request context, so a
+        library upgrade that changes the store shape is diagnosable instead
+        of silently reporting zero entities forever."""
+        from simple_rag.tools.add_document import _count_extraction
+
+        pipeline = MagicMock()
+        pipeline.runner.pipeline.store.all.side_effect = RuntimeError("store gone")
+        result = MagicMock()
+        result.run_id = "run-1"
+
+        with caplog.at_level(logging.WARNING, logger="simple_rag.tools.add_document"):
+            counts = _count_extraction(pipeline, result, datasource_id="project-plan")
+
+        assert counts["entities"] == 0
+        warning_records = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warning_records, "expected a warning log for the failed count read"
+        record = warning_records[0]
+        assert "project-plan" in record.getMessage()
+        assert record.exc_info is not None, "expected the exception traceback to be logged"
+
+
+# ---------------------------------------------------------------------------
+# Observability: request-context logging
+# ---------------------------------------------------------------------------
+
+
+class TestAddDocumentLogging:
+    def test_success_is_logged_with_request_context(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Success logs carry request context (datasource_id, title, counts)
+        so ingestion is attributable in a shared MCP server log."""
+        from simple_rag.tools.add_document import add_document
+
+        mock_pipeline, mock_result = _make_mock_pipeline(entities=3, relationships=4)
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with caplog.at_level(logging.INFO, logger="simple_rag.tools.add_document"), patch(
+            "simple_rag.tools.add_document._get_kg_pipeline",
+            return_value=mock_pipeline,
+        ):
+            asyncio.run(
+                add_document(
+                    datasource_id="project-plan",
+                    content="content",
+                    title="Observed Doc",
+                )
+            )
+
+        info_records = [r for r in caplog.records if r.levelno == logging.INFO]
+        assert info_records, "expected info logs for the successful ingestion"
+        messages = "\n".join(r.getMessage() for r in info_records)
+        assert "project-plan" in messages
+        assert "Observed Doc" in messages
+
+    def test_pipeline_failure_is_logged_with_traceback(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A pipeline failure is logged with the exception traceback and
+        request context, not silently converted to an error dict."""
+        from simple_rag.tools.add_document import add_document
+
+        mock_pipeline = MagicMock()
+        mock_pipeline.run_async = AsyncMock(
+            side_effect=RuntimeError("Neo4j connection failed")
+        )
+
+        with caplog.at_level(logging.ERROR, logger="simple_rag.tools.add_document"), patch(
+            "simple_rag.tools.add_document._get_kg_pipeline",
+            return_value=mock_pipeline,
+        ):
+            asyncio.run(
+                add_document(
+                    datasource_id="project-plan",
+                    content="content",
+                    title="Failing Doc",
+                )
+            )
+
+        error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert error_records, "expected an error log for the failed ingestion"
+        record = error_records[0]
+        assert "project-plan" in record.getMessage()
+        assert record.exc_info is not None, "expected the exception traceback to be logged"
+
+    def test_invalid_datasource_is_logged_as_warning(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A rejected datasource_id is logged as a warning (expected client
+        error, not a server failure — no traceback)."""
+        from simple_rag.tools.add_document import add_document
+
+        with caplog.at_level(logging.WARNING, logger="simple_rag.tools.add_document"), patch(
+            "simple_rag.tools.add_document._get_kg_pipeline",
+            side_effect=ValueError("Schema 'nonexistent' not found"),
+        ):
+            asyncio.run(
+                add_document(
+                    datasource_id="nonexistent",
+                    content="content",
+                    title="Doc",
+                )
+            )
+
+        warning_records = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warning_records, "expected a warning log for the rejected datasource"
+        record = warning_records[0]
+        assert "nonexistent" in record.getMessage()
 
 
 # ---------------------------------------------------------------------------
