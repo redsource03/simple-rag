@@ -96,7 +96,7 @@ echo "Orchestrator loop: interval=${INTERVAL} (${INTERVAL_SECONDS}s), base_branc
 
 while true; do
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] === Running issue-orchestrator (base=$BASE_BRANCH, branch=$INTEGRATION_BRANCH) ==="
-    opencode run "@issue-orchestrator --base_branch=$BASE_BRANCH --integration_branch=$INTEGRATION_BRANCH"
+    opencode run  --model local/qwen-coder#low "@issue-orchestrator --base_branch=$BASE_BRANCH --integration_branch=$INTEGRATION_BRANCH"
     echo ""
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] === Done. Sleeping ${INTERVAL_SECONDS}s ==="
     sleep "$INTERVAL_SECONDS"
