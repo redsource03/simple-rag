@@ -32,11 +32,8 @@ Vector indexes are schema-declared and per-label:
   `ensure_all_indexes()` called at MCP server startup, looping through all
   schema YAML files. The per-pipeline call in `_get_kg_pipeline()` is removed.
 - Configuration errors (missing/invalid `indexes`, entry not in node_types)
-  fail loudly. Connection/auth failures (Neo4j unreachable, bad credentials)
-  stay best-effort: logged warning, server still boots — credentials are
-  deployment configuration like reachability (User Story 7), and the loud
-  startup warning makes a misconfiguration visible. Server-side query errors
-  still propagate.
+  fail loudly. Connectivity errors (Neo4j unreachable) stay best-effort:
+  logged warning, server still boots.
 - No migration: pre-existing euclidean entity_index/chunk_index instances are
   left in place and can be dropped manually.
 

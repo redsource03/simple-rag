@@ -304,38 +304,31 @@ class TestEnsureAllIndexes:
 
             MockCreateIndex.assert_not_called()
 
-    def test_ensure_all_indexes_warns_on_connectivity_failure(self, indexes_mocks, caplog) -> None:
-        """Connectivity failures don't crash the app; logs a warning.
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(ServiceUnavailable("connection refused"), id="connectivity"),
+            pytest.param(AuthError("bad credentials"), id="auth"),
+        ],
+    )
+    def test_ensure_all_indexes_warns_on_connection_failure(
+        self, indexes_mocks, caplog, error
+    ) -> None:
+        """Connection/auth failures don't crash startup; logs a warning.
 
-        Uses the driver's real ServiceUnavailable type (neo4j.exceptions) so
-        the test pins the granular catch, not a generic Exception stand-in.
-        The failure surfaces when the SHOW INDEXES query runs.
+        Uses the driver's real exception types (neo4j.exceptions) so the
+        test pins the granular catch, not a generic Exception stand-in. Per
+        User Story 7, bad credentials are treated like connectivity
+        failures: deployment configuration problems that must not take down
+        the MCP surface, and the loud warning keeps a misconfiguration
+        visible. The failure surfaces when the SHOW INDEXES query runs.
         """
         mocks = indexes_mocks([_schema("schema1", ["System"], ["System"])])
-        _session_of(mocks.driver).run.side_effect = ServiceUnavailable("connection refused")
+        _session_of(mocks.driver).run.side_effect = error
 
         with mocks.list_schemas_patch, mocks.create_index_patch as MockCreateIndex:
             # Should not raise — logs warning instead
             with caplog.at_level("WARNING"):
-                driver.ensure_all_indexes(mocks.driver)
-
-            assert "Failed to ensure vector indexes" in caplog.text
-            # Failed before creating any index
-            MockCreateIndex.assert_not_called()
-
-    def test_ensure_all_indexes_warns_on_auth_error(self, indexes_mocks, caplog) -> None:
-        """Bad credentials warn instead of crashing startup.
-
-        Per User Story 7 and ADR-0003, auth failures are treated like
-        connectivity failures: deployment configuration problems that must
-        not take down the MCP surface. The loud warning makes them visible.
-        """
-        mocks = indexes_mocks([_schema("schema1", ["System"], ["System"])])
-        _session_of(mocks.driver).run.side_effect = AuthError("bad credentials")
-
-        with mocks.list_schemas_patch, mocks.create_index_patch as MockCreateIndex:
-            with caplog.at_level("WARNING"):
-                # Should not raise — logs warning instead
                 driver.ensure_all_indexes(mocks.driver)
 
             assert "Failed to ensure vector indexes" in caplog.text
@@ -413,7 +406,7 @@ class TestEnsureAllIndexes:
             MockCreateIndex.assert_not_called()
 
     def test_ensure_all_indexes_reads_real_schemas_from_directory(
-        self, indexes_mocks, tmp_path: Path
+        self, tmp_path: Path
     ) -> None:
         """ensure_all_indexes() reads real schema YAML from a temporary directory.
 
@@ -428,8 +421,8 @@ class TestEnsureAllIndexes:
         # the seam is the loader's default-directory constant (read at call
         # time), patched to the temporary directory. No production code is
         # modified — the spec's temporary-schemas-dir seam, exercised
-        # end-to-end through the real loader. The autouse fixtures supply the
-        # mock driver and create_vector_index patch; only list_schemas stays
+        # end-to-end through the real loader. The autouse fixtures stub the
+        # configs and an empty default schemas dir; only list_schemas stays
         # real here (that is what this test exercises).
         schemas_dir = tmp_path / "schemas"
         schemas_dir.mkdir()
@@ -456,11 +449,12 @@ class TestEnsureAllIndexes:
             "  - Beta\n"
         )
 
+        mock_driver = MagicMock()
         with (
             patch.object(schema_loader, "_DEFAULT_SCHEMAS_DIR", schemas_dir),
             patch.object(driver, "create_vector_index") as MockCreateIndex,
         ):
-            driver.ensure_all_indexes(MagicMock())
+            driver.ensure_all_indexes(mock_driver)
 
         # chunk_index + alpha_index + beta_index; "Alpha" is declared by both
         # schemas and must deduplicate to a single index.

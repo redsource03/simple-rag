@@ -46,40 +46,31 @@ _EXPECTED_INDEX_NAMES = [
 ]
 
 
-def _show_indexes_rows(
-    graph_driver: Any, yield_clause: str, vector_only: bool = False
-) -> list[Any]:
-    """Records from ``SHOW INDEXES`` restricted to the expected index names.
-
-    Single place the expected-name filter lives, so every assertion in this
-    module observes the same query shape. Callers project whatever they need
-    (``name`` or ``name, type, options``) and read records by key. With
-    ``vector_only``, only VECTOR-type indexes are returned (for the
-    similarity-function check).
-    """
-    type_filter = "AND type = 'VECTOR'" if vector_only else ""
-    with graph_driver.session(database="neo4j") as session:
-        result = session.run(
-            f"SHOW INDEXES YIELD {yield_clause} WHERE name IN $expected {type_filter} "
-            f"RETURN {yield_clause}",
-            expected=_EXPECTED_INDEX_NAMES,
-        )
-        return list(result)
-
-
 def _index_names_on_server(graph_driver: Any) -> list[str]:
     """Names of the expected vector indexes present on the real server."""
-    records = _show_indexes_rows(graph_driver, "name")
-    return sorted(record["name"] for record in records)
+    with graph_driver.session(database="neo4j") as session:
+        result = session.run(
+            "SHOW INDEXES YIELD name WHERE name IN $expected RETURN name",
+            expected=_EXPECTED_INDEX_NAMES,
+        )
+        return sorted(record["name"] for record in result)
 
 
 def _index_similarity_functions(graph_driver: Any) -> dict[str, str]:
-    """Map each expected index name to its similarity function on the server.
+    """Map each expected vector index name to its similarity function.
 
-    Uses SHOW INDEXES to inspect the actual index options. Neo4j 5.x nests
-    the similarity function under ``options.indexConfig.vector.similarity_function``.
+    Uses SHOW INDEXES restricted to VECTOR-type indexes to inspect the
+    actual index options. Neo4j 5.x nests the similarity function under
+    ``options.indexConfig.vector.similarity_function``.
     """
-    records = _show_indexes_rows(graph_driver, "name, type, options", vector_only=True)
+    with graph_driver.session(database="neo4j") as session:
+        result = session.run(
+            "SHOW INDEXES YIELD name, type, options "
+            "WHERE name IN $expected AND type = 'VECTOR' "
+            "RETURN name, type, options",
+            expected=_EXPECTED_INDEX_NAMES,
+        )
+        records = list(result)
     sims = {}
     for record in records:
         options = record["options"] or {}
@@ -170,7 +161,10 @@ class TestGeneratedQueryAgainstSeededGraph:
         # Minimal base query: bind the single seeded chunk as `node` with a
         # score, mirroring what db.index.vector.queryNodes produces.
         base_query = (
-            "MATCH (node:Chunk) " "WITH node, 1.0 AS score " "ORDER BY score DESC " "LIMIT $top_k"
+            "MATCH (node:Chunk) "
+            "WITH node, 1.0 AS score "
+            "ORDER BY score DESC "
+            "LIMIT $top_k"
         )
         composed = f"{base_query} {retrieval_query}"
 

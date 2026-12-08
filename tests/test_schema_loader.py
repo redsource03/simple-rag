@@ -25,7 +25,8 @@ def _write_schema(
     name: str,
     *,
     node_types: list[str],
-    indexes: list[str] | str | None = "MISSING",
+    indexes: list[str] | None = None,
+    omit_indexes: bool = False,
     relationship_types: list[str] | None = None,
     patterns: list | None = None,
     description: str = "Test schema",
@@ -34,13 +35,13 @@ def _write_schema(
     """Write one test schema YAML into *schemas_dir* and return its path.
 
     Single builder for every malformed/valid schema fixture in this module:
-    tests only override the keys they exercise. ``indexes`` defaults to the
-    sentinel "MISSING" (key absent); pass a list for valid declarations.
+    tests only override the keys they exercise. Pass a list for valid
+    ``indexes`` declarations or ``omit_indexes=True`` to leave the key out.
     ``required_keys=False`` drops ``patterns`` and ``relationship_types``
     for missing-required-key tests.
     """
     data: dict = {"node_types": node_types, "description": description}
-    if indexes != "MISSING":
+    if not omit_indexes:
         data["indexes"] = indexes
     if required_keys:
         data["relationship_types"] = relationship_types or []
@@ -120,28 +121,32 @@ class TestLoadSchema:
         assert result is None
 
     def test_load_schema_missing_required_keys(self) -> None:
-        """A YAML file with missing required keys raises ValueError."""
+        """A YAML file with missing required keys returns None (pre-existing
+        skip semantics; loud failures are scoped to the spec'd 'indexes'
+        validation)."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
         _write_schema(bad_dir, "broken", node_types=["X"], required_keys=False)
-        with pytest.raises(ValueError, match="missing required keys"):
-            schema_loader.load_schema("broken", schemas_dir=str(bad_dir))
+        result = schema_loader.load_schema("broken", schemas_dir=str(bad_dir))
+        assert result is None
 
     def test_load_schema_invalid_yaml(self) -> None:
-        """Malformed YAML raises ValueError (loud failure, not a silent skip)."""
+        """Unparseable YAML keeps the loader's pre-existing skip semantics
+        (returns None); loud failures are scoped to the 'indexes' validation
+        the spec mandates."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
         # Tab after a colon is a hard YAML scanner error (genuinely
         # unparseable, unlike a plain string scalar).
         (bad_dir / "invalid.yaml").write_text("node_types:\t[X\n  broken: : :\n")
-        with pytest.raises(ValueError, match="unparseable YAML"):
-            schema_loader.load_schema("invalid", schemas_dir=str(bad_dir))
+        result = schema_loader.load_schema("invalid", schemas_dir=str(bad_dir))
+        assert result is None
 
     def test_load_schema_missing_indexes_key(self) -> None:
         """A schema without 'indexes' key raises ValueError."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
-        _write_schema(bad_dir, "no_indexes", node_types=["X", "Y"])
+        _write_schema(bad_dir, "no_indexes", node_types=["X", "Y"], omit_indexes=True)
         with pytest.raises(ValueError, match="missing or has invalid 'indexes' key"):
             schema_loader.load_schema("no_indexes", schemas_dir=str(bad_dir))
 

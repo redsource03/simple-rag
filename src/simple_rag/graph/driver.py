@@ -88,8 +88,10 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
           the server would boot unindexed and fail later at query time.
         - Connection/auth failures (ServiceUnavailable, SessionExpired,
           AuthError) are caught and logged as warnings; server still boots
-          (User Story 7: a transient database outage must not take down the
-          MCP surface; the warning makes credential misconfiguration visible).
+          (User Story 7: a transient database outage or bad credentials must
+          not take down the MCP surface, and the loud warning makes a
+          misconfiguration visible in the startup log). Server-side query
+          errors (Neo4jError) still propagate.
         - Uses ``SHOW INDEXES`` to check existence (works across Neo4j 4.x/5.x).
 
     Raises:
@@ -128,8 +130,8 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
                     logger.debug("Vector index '%s' already exists", index_name)
     except (ServiceUnavailable, SessionExpired, AuthError):
         # Connection/auth failures are best-effort; don't block server startup.
-        # AuthError counts here (per User Story 7 / ADR-0003): credentials are
-        # deployment configuration like reachability, and the loud warning
-        # makes a misconfiguration visible in the startup log. Cypher-level
-        # errors (Neo4jError) still propagate loudly.
+        # AuthError is caught alongside connectivity failures per User Story 7:
+        # credentials are deployment configuration like reachability, and the
+        # loud warning makes a misconfiguration visible in the startup log.
+        # Cypher-level errors (Neo4jError) still propagate loudly.
         logger.warning("Failed to ensure vector indexes", exc_info=True)

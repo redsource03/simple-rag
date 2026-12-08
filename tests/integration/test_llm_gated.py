@@ -52,14 +52,14 @@ class TestAddDocumentSearchRoundTrip:
             source="integration-test",
             tags=["integration", "gated"],
         )
-        assert (
-            ingest_result["status"] == "success"
-        ), f"add_document failed: {ingest_result.get('error')}"
+        assert ingest_result["status"] == "success", (
+            f"add_document failed: {ingest_result.get('error')}"
+        )
         assert ingest_result["title"] == _GATED_DOCUMENT_TITLE
         # Nonzero extraction counts: the pipeline really wrote entities.
-        assert (
-            ingest_result["entities_extracted"] > 0
-        ), "add_document extracted no entities — extraction is broken"
+        assert ingest_result["entities_extracted"] > 0, (
+            "add_document extracted no entities — extraction is broken"
+        )
 
         # --- Search through the real tool --------------------------------
         search_result = await search(
@@ -69,10 +69,12 @@ class TestAddDocumentSearchRoundTrip:
             top_k=3,
             limit=20,
         )
-        assert search_result["status"] == "success", f"search failed: {search_result.get('error')}"
-        assert (
-            search_result["total_count"] > 0
-        ), "search returned no results after a successful ingestion"
+        assert search_result["status"] == "success", (
+            f"search failed: {search_result.get('error')}"
+        )
+        assert search_result["total_count"] > 0, (
+            "search returned no results after a successful ingestion"
+        )
         assert search_result["filters"]["query_text"] == (
             "What does the Kickoff Milestone contain?"
         )
