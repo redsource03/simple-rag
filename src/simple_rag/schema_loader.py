@@ -8,6 +8,7 @@ Predefined YAML is the source of truth. The LLM (ADK agent) picks the
 datasource_id; it never invents schemas.
 """
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,16 @@ import yaml
 
 # Default location for predefined schemas (repo root / .agents/schemas).
 # __file__ is <repo>/src/simple_rag/schema_loader.py; parents[2] is <repo>.
-_DEFAULT_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / ".agents" / "schemas"
+#
+# That relative walk only holds for the src layout. Once the package is
+# installed into site-packages, __file__ sits inside the environment and
+# parents[2] resolves somewhere unrelated, so the container must point at the
+# schemas explicitly via SCHEMAS_DIR.
+_DEFAULT_SCHEMAS_DIR = (
+    Path(os.environ["SCHEMAS_DIR"])
+    if os.environ.get("SCHEMAS_DIR")
+    else Path(__file__).resolve().parents[2] / ".agents" / "schemas"
+)
 
 # Keys every schema YAML must declare; 'indexes' is validated separately below.
 _REQUIRED_KEYS = {"node_types", "relationship_types", "patterns", "description"}

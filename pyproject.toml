@@ -1,12 +1,15 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "simple-rag"
 version = "0.1.0"
 description = "AgenticAgent with RAG capability using Google ADK and Neo4j"
 readme = "README.md"
-requires-python = "<3.15,>=3.11.0"
+requires-python = ">=3.11.0,<3.15"
 dependencies = [
-
-    "neo4j-graphrag[openai] (>=1.24.0,<2.0.0)",
+    "neo4j-graphrag[openai]>=1.24.0,<2.0.0",
     "neo4j>=6.3.1,<7.0.0",
     "fastmcp==4.1.6",
     "mcp>=2.3.0,<3.0.0",
@@ -17,7 +20,7 @@ dependencies = [
     "pydantic-settings==2.5.2",
     "pytest==8.2.0",
     "pytest-asyncio==0.23.0",
-    "ollama (>=0.6.3,<0.7.0)",
+    "ollama>=0.6.3,<0.7.0",
 ]
 
 [project.optional-dependencies]

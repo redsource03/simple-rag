@@ -15,9 +15,16 @@ _mcp_server: Optional[FastMCP] = None
 
 
 def set_mcp_server(server: FastMCP) -> None:
-    """Inject the MCP server instance for decorator registration."""
+    """Inject the MCP server instance and register this tool on it.
+
+    Registration happens here, not at import time: this module is imported
+    while the server global is still ``None``, so an import-time
+    ``server.tool()`` call would never run and the tool would silently be
+    absent from the server.
+    """
     global _mcp_server
     _mcp_server = server
+    server.tool()(list_schemas)
 
 
 async def list_schemas() -> dict[str, Any]:
@@ -54,6 +61,4 @@ async def list_schemas() -> dict[str, Any]:
         }
 
 
-# Register the tool if the MCP server is available
-if _mcp_server is not None:
-    _mcp_server.tool()(list_schemas)
+

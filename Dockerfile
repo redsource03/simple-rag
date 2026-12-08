@@ -1,6 +1,6 @@
-# Multi-stage Dockerfile for RAG Agent MCP Server
-# Stage 1: Build stage
-FROM python:3.14-slim as builder
+# Multi-stage Dockerfile for RAG Agent MCP Server (Poetry-based)
+# Stage 1: Build stage — installs dependencies into a venv via poetry export
+FROM python:3.14-slim AS builder
 
 WORKDIR /build
 
@@ -13,52 +13,60 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# Upgrade pip and install build dependencies
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir build setuptools wheel
+# Upgrade pip and install Poetry + export plugin
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
+    && pip install --no-cache-dir "poetry>=2.0,<3.0" poetry-plugin-export
 
-# Copy application structure
-COPY pyproject.toml ./
-COPY src/ ./src/
+# --- Dependency layer (cached independently of source code) ---
+# Copy ONLY the manifest + lockfile first. Changing src/ or README.md
+# will NOT invalidate this layer, so pip reuses the cached install.
+COPY pyproject.toml poetry.lock ./
 
-# Build and install the package
-RUN pip install --no-cache-dir .
+# Export locked dependencies to requirements.txt and install them.
+# --no-root skips installing the project itself (done in runtime stage).
+# The export produces a fully pinned, hash-free requirements file from
+# poetry.lock, guaranteeing the container matches local dev exactly.
+RUN poetry export -f requirements.txt --output requirements.txt --without-hashes --no-interaction \
+    && pip install --no-cache-dir -r requirements.txt
 
-# Stage 2: Runtime stage
-FROM python:3.14-slim as runtime
+# --- Runtime stage ---
+FROM python:3.14-slim AS runtime
 
 WORKDIR /app
 
-# Install runtime dependencies
+# Install runtime OS dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy virtual environment from builder
+# Copy pre-built virtual environment from builder
 COPY --from=builder /opt/venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 # Create non-root user for security
 RUN useradd --create-home --shell /bin/bash appuser
 
-# Copy application code
+# Copy application source (changes here do NOT trigger dependency reinstall)
 COPY src/ /app/src/
+COPY pyproject.toml README.md /app/
+
+# Schema vocabulary. schema_loader resolves .agents/schemas relative to the
+# package root, so without this the container finds no schemas and
+# list_schemas/add_document reject every datasource_id.
+COPY .agents/schemas/ /app/.agents/schemas/
+
+# Install the app package itself (--no-deps because deps are already in venv)
+RUN pip install --no-cache-dir --no-deps /app
 
 # Create logs directory
 RUN mkdir -p /app/logs && chown -R appuser:appuser /app
 
-# Set working directory
 WORKDIR /app
-
-# Switch to non-root user
 USER appuser
 
-# Expose MCP server port
 EXPOSE 8000
 
-# Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:8000/health || exit 1
 
-# Default command
 CMD ["python", "-m", "simple_rag.__main__"]
