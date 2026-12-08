@@ -50,9 +50,7 @@ def _index_names_on_server(graph_driver: Any) -> list[str]:
     """Names of the expected vector indexes present on the real server."""
     with graph_driver.session(database="neo4j") as session:
         result = session.run(
-            "SHOW INDEXES YIELD name "
-            "WHERE name IN $expected "
-            "RETURN name",
+            "SHOW INDEXES YIELD name " "WHERE name IN $expected " "RETURN name",
             expected=_EXPECTED_INDEX_NAMES,
         )
         return sorted(record["name"] for record in result)
@@ -78,16 +76,6 @@ def _index_similarity_functions(graph_driver: Any) -> dict[str, str]:
             sim = index_config.get("vector.similarity_function", "")
             sims[record["name"]] = sim
         return sims
-
-
-def _ensure_indexes_on_server(graph_driver: Any) -> None:
-    """Ensure the startup index precondition against the container server.
-
-    Production ensures indexes once at MCP server startup; tests that call
-    the tools or retriever directly set up the same precondition explicitly
-    (idempotent — no-ops when indexes already exist).
-    """
-    driver_module.ensure_all_indexes(graph_driver)
 
 
 class TestDriverSingleton:
@@ -118,7 +106,7 @@ class TestDriverSingleton:
 
 class TestVectorIndexManagement:
     def test_ensure_all_indexes_creates_indexes_on_real_server(
-        self, graph_driver: Any
+        self, graph_driver: Any, ensure_indexes_on_server: Any
     ) -> None:
         """ensure_all_indexes creates chunk_index and schema-declared indexes.
 
@@ -127,28 +115,30 @@ class TestVectorIndexManagement:
         contract test pins actual behavior instead of mirroring production
         code (a naming bug must fail the test).
         """
-        _ensure_indexes_on_server(graph_driver)
+        ensure_indexes_on_server(graph_driver)
 
         assert _index_names_on_server(graph_driver) == sorted(_EXPECTED_INDEX_NAMES)
 
     def test_ensure_all_indexes_uses_cosine_similarity(
-        self, graph_driver: Any
+        self, graph_driver: Any, ensure_indexes_on_server: Any
     ) -> None:
         """Every vector index uses cosine similarity (verified via SHOW INDEXES)."""
-        _ensure_indexes_on_server(graph_driver)
+        ensure_indexes_on_server(graph_driver)
 
         similarities = _index_similarity_functions(graph_driver)
         for name in _EXPECTED_INDEX_NAMES:
             assert name in similarities, f"index '{name}' not found on server"
             # Neo4j returns the similarity function in uppercase
-            assert similarities[name].lower() == "cosine", (
-                f"index '{name}' uses '{similarities[name]}' instead of cosine"
-            )
+            assert (
+                similarities[name].lower() == "cosine"
+            ), f"index '{name}' uses '{similarities[name]}' instead of cosine"
 
-    def test_ensure_all_indexes_is_idempotent(self, graph_driver: Any) -> None:
+    def test_ensure_all_indexes_is_idempotent(
+        self, graph_driver: Any, ensure_indexes_on_server: Any
+    ) -> None:
         """A second run does not fail and does not duplicate indexes."""
-        _ensure_indexes_on_server(graph_driver)
-        _ensure_indexes_on_server(graph_driver)
+        ensure_indexes_on_server(graph_driver)
+        ensure_indexes_on_server(graph_driver)
 
         assert _index_names_on_server(graph_driver) == sorted(_EXPECTED_INDEX_NAMES)
 
@@ -169,10 +159,7 @@ class TestGeneratedQueryAgainstSeededGraph:
         # Minimal base query: bind the single seeded chunk as `node` with a
         # score, mirroring what db.index.vector.queryNodes produces.
         base_query = (
-            "MATCH (node:Chunk) "
-            "WITH node, 1.0 AS score "
-            "ORDER BY score DESC "
-            "LIMIT $top_k"
+            "MATCH (node:Chunk) " "WITH node, 1.0 AS score " "ORDER BY score DESC " "LIMIT $top_k"
         )
         composed = f"{base_query} {retrieval_query}"
 
@@ -202,12 +189,13 @@ class TestGeneratedQueryAgainstSeededGraph:
         assert seed_write_shape["orphan_name"] not in connection_names
 
     def test_generated_query_runs_through_real_retriever_construction(
-        self, graph_driver: Any
+        self, graph_driver: Any, ensure_indexes_on_server: Any
     ) -> None:
         """VectorCypherRetriever accepts the generated tail against the real
         server (construction validates the index and query shape)."""
-        _ensure_indexes_on_server(graph_driver)
-        retriever = VectorCypherRetriever(            driver=graph_driver,
+        ensure_indexes_on_server(graph_driver)
+        retriever = VectorCypherRetriever(
+            driver=graph_driver,
             index_name="chunk_index",
             retrieval_query=generate_retrieval_query(schema_vocabulary=_SEED_VOCABULARY),
         )

@@ -14,7 +14,7 @@ empty graph and tests are deterministic and order-independent.
 """
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -57,9 +57,7 @@ class Neo4jConnection:
         """
         from neo4j import GraphDatabase
 
-        return GraphDatabase.driver(
-            self.uri, auth=(self.username, self.password)
-        )
+        return GraphDatabase.driver(self.uri, auth=(self.username, self.password))
 
 
 def _docker_available() -> bool:
@@ -309,3 +307,27 @@ def _pin_ollama_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
     yield
+
+
+@pytest.fixture
+def ensure_indexes_on_server() -> Callable[[Any], None]:
+    """Shared startup-index precondition for tests that touch the DB directly.
+
+    Production ensures indexes once at MCP server startup; tests that call
+    the tools or the retriever directly set up the same precondition
+    explicitly through this fixture. It returns a callable taking a driver
+    (idempotent — no-ops when the indexes already exist).
+    """
+    return driver_module.ensure_all_indexes
+
+
+@pytest.fixture
+def ensure_indexes_on_server_graph(
+    ensure_indexes_on_server: Callable[[Any], None], graph_driver: Any
+) -> None:
+    """Run the startup-index precondition against the redirected container.
+
+    For tests that call production code reaching the container through the
+    env-redirected config (tools, pipeline) instead of an explicit driver.
+    """
+    ensure_indexes_on_server(graph_driver)

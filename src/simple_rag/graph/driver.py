@@ -9,7 +9,7 @@ import logging
 from typing import Optional
 
 from neo4j import GraphDatabase
-from neo4j.exceptions import AuthError, ServiceUnavailable, SessionExpired
+from neo4j.exceptions import ServiceUnavailable, SessionExpired
 from neo4j_graphrag.indexes import create_vector_index
 
 from simple_rag.config import Neo4jConfig, ProviderConfig
@@ -78,8 +78,10 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
     Notes:
         - Index naming: ``{label}_index`` in lowercase snake_case.
         - Chunk index is always created because Chunk nodes exist regardless of schema.
-        - Configuration errors (missing/invalid indexes) propagate loudly.
-        - Connectivity errors are caught and logged as warnings; server still boots.
+        - Configuration mistakes (bad/missing ``indexes``, bad credentials) propagate
+          loudly — the server would boot unindexed and fail later at query time.
+        - Connectivity failures (ServiceUnavailable, SessionExpired) are caught and
+          logged as warnings; server still boots.
         - Uses ``SHOW INDEXES`` to check existence (works across Neo4j 4.x/5.x).
 
     Raises:
@@ -92,8 +94,7 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
     # chunk_index is always created; one index per declared label, in sorted order.
     index_specs = [(_CHUNK_INDEX, "Chunk")]
     index_specs.extend(
-        (_index_name_for_label(label), label)
-        for label in sorted(indexed_labels_from_schemas())
+        (_index_name_for_label(label), label) for label in sorted(indexed_labels_from_schemas())
     )
 
     try:
@@ -117,8 +118,9 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
                     logger.info("Created vector index '%s'", index_name)
                 else:
                     logger.debug("Vector index '%s' already exists", index_name)
-    except (ServiceUnavailable, SessionExpired, AuthError):
-        # Connectivity/auth failures are best-effort; don't block server startup.
-        # Any other exception (Cypher errors, unexpected type errors, provider
-        # config mistakes) propagates loudly — granular handling per spec.
+    except (ServiceUnavailable, SessionExpired):
+        # Pure connectivity failures are best-effort; don't block server startup.
+        # AuthError is a configuration mistake, not an outage: it (like Cypher
+        # errors and unexpected type errors) propagates loudly — granular
+        # handling per spec/ADR-0003.
         logger.warning("Failed to ensure vector indexes", exc_info=True)

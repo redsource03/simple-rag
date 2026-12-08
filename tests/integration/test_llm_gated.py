@@ -32,7 +32,9 @@ _GATED_SCHEMA_ID = "project-plan"
 
 
 class TestAddDocumentSearchRoundTrip:
-    async def test_ingest_then_search_round_trip(self, llm_enabled: None) -> None:
+    async def test_ingest_then_search_round_trip(
+        self, llm_enabled: None, ensure_indexes_on_server_graph: None
+    ) -> None:
         """Ingest via the real add_document tool, then search via the real
         search tool, against the container database.
 
@@ -50,14 +52,14 @@ class TestAddDocumentSearchRoundTrip:
             source="integration-test",
             tags=["integration", "gated"],
         )
-        assert ingest_result["status"] == "success", (
-            f"add_document failed: {ingest_result.get('error')}"
-        )
+        assert (
+            ingest_result["status"] == "success"
+        ), f"add_document failed: {ingest_result.get('error')}"
         assert ingest_result["title"] == _GATED_DOCUMENT_TITLE
         # Nonzero extraction counts: the pipeline really wrote entities.
-        assert ingest_result["entities_extracted"] > 0, (
-            "add_document extracted no entities — extraction is broken"
-        )
+        assert (
+            ingest_result["entities_extracted"] > 0
+        ), "add_document extracted no entities — extraction is broken"
 
         # --- Search through the real tool --------------------------------
         search_result = await search(
@@ -67,12 +69,10 @@ class TestAddDocumentSearchRoundTrip:
             top_k=3,
             limit=20,
         )
-        assert search_result["status"] == "success", (
-            f"search failed: {search_result.get('error')}"
-        )
-        assert search_result["total_count"] > 0, (
-            "search returned no results after a successful ingestion"
-        )
+        assert search_result["status"] == "success", f"search failed: {search_result.get('error')}"
+        assert (
+            search_result["total_count"] > 0
+        ), "search returned no results after a successful ingestion"
         assert search_result["filters"]["query_text"] == (
             "What does the Kickoff Milestone contain?"
         )

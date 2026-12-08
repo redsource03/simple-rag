@@ -21,7 +21,6 @@ from typing import Any
 import pytest
 from neo4j_graphrag.neo4j_queries import NODE_VECTOR_INDEX_QUERY
 from neo4j_graphrag.retrievers import VectorCypherRetriever
-from simple_rag.graph import driver as driver_module
 from simple_rag.graph.query_generator import (
     SchemaVocabulary,
     generate_retrieval_query,
@@ -54,16 +53,17 @@ class TestRetrievalQueryCompilesOnRealServer:
             session.run("EXPLAIN " + composed)
 
     def test_retriever_stores_generated_tail(
-        self, graph_driver: Any, compiled_vocabulary: SchemaVocabulary
+        self,
+        graph_driver: Any,
+        compiled_vocabulary: SchemaVocabulary,
+        ensure_indexes_on_server: Any,
     ) -> None:
         """VectorCypherRetriever accepts the generated tail (construction is
         where an invalid retrieval_query would raise)."""
-        driver_module.ensure_all_indexes(graph_driver)
+        ensure_indexes_on_server(graph_driver)
         retriever = VectorCypherRetriever(
             driver=graph_driver,
             index_name="chunk_index",
-            retrieval_query=generate_retrieval_query(
-                schema_vocabulary=compiled_vocabulary
-            ),
+            retrieval_query=generate_retrieval_query(schema_vocabulary=compiled_vocabulary),
         )
         assert retriever.retrieval_query.strip().endswith("LIMIT $limit")
