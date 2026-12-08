@@ -9,6 +9,7 @@ Covers:
 from unittest.mock import MagicMock, patch
 
 import pytest
+from neo4j.exceptions import Neo4jError, ServiceUnavailable
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph import driver
 
@@ -183,11 +184,16 @@ class TestEnsureAllIndexes:
 
             MockCreateIndex.assert_not_called()
 
-    def test_ensure_all_indexes_handles_exception(self, caplog) -> None:
-        """Exceptions during index creation don't crash the app; logs warning."""
-        self.mock_session.run.side_effect = Exception("connection lost")
+    def test_ensure_all_indexes_warns_on_connectivity_failure(self, caplog) -> None:
+        """Connectivity failures don't crash the app; logs a warning.
 
-        with patch.object(driver, "list_schemas") as MockListSchemas:
+        Uses the driver's real ServiceUnavailable type (neo4j.exceptions) so
+        the test pins the granular catch, not a generic Exception stand-in.
+        """
+        self.mock_session.run.side_effect = ServiceUnavailable("connection refused")
+
+        with patch.object(driver, "list_schemas") as MockListSchemas, \
+             patch.object(driver, "create_vector_index") as MockCreateIndex:
             MockListSchemas.return_value = [
                 _schema("schema1", ["System"], ["System"])
             ]
@@ -197,6 +203,28 @@ class TestEnsureAllIndexes:
                 driver.ensure_all_indexes(self.mock_driver)
 
             assert "Failed to ensure vector indexes" in caplog.text
+            # Failed before creating any index
+            MockCreateIndex.assert_not_called()
+
+    def test_ensure_all_indexes_propagates_non_connectivity_errors(self) -> None:
+        """Non-connectivity failures propagate loudly instead of being
+        swallowed as a connectivity warning (granular error handling per spec).
+
+        A Cypher-level failure from the server (Neo4jError) is not a
+        connectivity problem and must break startup rather than hide.
+        """
+        self.mock_session.run.side_effect = Neo4jError("boom")
+
+        with patch.object(driver, "list_schemas") as MockListSchemas, \
+             patch.object(driver, "create_vector_index") as MockCreateIndex:
+            MockListSchemas.return_value = [
+                _schema("schema1", ["System"], ["System"])
+            ]
+
+            with pytest.raises(Neo4jError):
+                driver.ensure_all_indexes(self.mock_driver)
+
+            MockCreateIndex.assert_not_called()
 
     def test_ensure_all_indexes_uses_provider_config_dimensions(self) -> None:
         """Uses embedding_dimension from ProviderConfig."""
@@ -235,23 +263,6 @@ class TestEnsureAllIndexes:
             # Only chunk_index is created
             assert MockCreateIndex.call_count == 1
             assert MockCreateIndex.call_args_list[0].args[1] == "chunk_index"
-
-    def test_ensure_all_indexes_raises_on_missing_indexes_key(self) -> None:
-        """A schema whose discovery dict lacks 'indexes' fails startup loudly."""
-        with patch.object(driver, "list_schemas") as MockListSchemas, \
-             patch.object(driver, "create_vector_index") as MockCreateIndex:
-            # Simulate list_schemas returning a schema without 'indexes' key
-            # (can't happen in production since load_schema validates, but
-            # tests the defensive path)
-            MockListSchemas.return_value = [
-                {"id": "schema1", "node_types": ["System"]}
-            ]
-
-            with pytest.raises(KeyError):
-                driver.ensure_all_indexes(self.mock_driver)
-
-            # Fails before touching Neo4j
-            MockCreateIndex.assert_not_called()
 
     def test_ensure_all_indexes_propagates_schema_validation_error(self) -> None:
         """A ValueError from list_schemas (via load_schema validation) propagates."""

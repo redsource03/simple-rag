@@ -6,10 +6,10 @@ Provides:
 """
 
 import logging
-from pathlib import Path
 from typing import Optional
 
 from neo4j import GraphDatabase
+from neo4j.exceptions import AuthError, ServiceUnavailable, SessionExpired
 from neo4j_graphrag.indexes import create_vector_index
 
 from simple_rag.config import Neo4jConfig, ProviderConfig
@@ -51,10 +51,21 @@ def _index_name_for_label(label: str) -> str:
     return f"{label.lower().replace(' ', '_').replace('-', '_')}_index"
 
 
-def ensure_all_indexes(
-    driver: GraphDatabase.Driver,
-    schemas_dir: Optional[str | Path] = None,
-) -> None:
+def indexed_labels_from_schemas() -> set[str]:
+    """Deduplicated set of Node Type labels declared in schemas' ``indexes`` keys.
+
+    Scans every schema in ``.agents/schemas/`` and collects the union of their
+    ``indexes`` declarations. Schema-level declarations are validated by
+    load_schema() (called by list_schemas), so a malformed ``indexes`` list
+    raises ValueError here and breaks startup loudly — never degrades silently.
+    """
+    indexed_labels: set[str] = set()
+    for schema in list_schemas():
+        indexed_labels.update(schema["indexes"])
+    return indexed_labels
+
+
+def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
     """Create schema-declared vector indexes and chunk_index if they don't exist.
 
     Ensures one vector index per Node Type label declared in any schema's
@@ -63,8 +74,6 @@ def ensure_all_indexes(
 
     Args:
         driver: The Neo4j driver instance.
-        schemas_dir: Optional override for the schemas directory.
-            Defaults to ``.agents/schemas/`` relative to this package.
 
     Notes:
         - Index naming: ``{label}_index`` in lowercase snake_case.
@@ -80,18 +89,11 @@ def ensure_all_indexes(
     neo4j_config = Neo4jConfig.from_env()
     provider_config = ProviderConfig.from_env()
 
-    # Collect deduplicated set of indexed labels across all schemas.
-    # Schema-level 'indexes' declarations are validated by load_schema()
-    # (called by list_schemas), so malformed schemas raise ValueError here
-    # and break startup loudly — never degrade silently.
-    indexed_labels: set[str] = set()
-    for schema in list_schemas(schemas_dir=schemas_dir):
-        indexed_labels.update(schema["indexes"])
-
     # chunk_index is always created; one index per declared label, in sorted order.
     index_specs = [(_CHUNK_INDEX, "Chunk")]
     index_specs.extend(
-        (_index_name_for_label(label), label) for label in sorted(indexed_labels)
+        (_index_name_for_label(label), label)
+        for label in sorted(indexed_labels_from_schemas())
     )
 
     try:
@@ -115,6 +117,8 @@ def ensure_all_indexes(
                     logger.info("Created vector index '%s'", index_name)
                 else:
                     logger.debug("Vector index '%s' already exists", index_name)
-    except Exception:
-        # Index creation is best-effort; don't block server startup.
+    except (ServiceUnavailable, SessionExpired, AuthError):
+        # Connectivity/auth failures are best-effort; don't block server startup.
+        # Any other exception (Cypher errors, unexpected type errors, provider
+        # config mistakes) propagates loudly — granular handling per spec.
         logger.warning("Failed to ensure vector indexes", exc_info=True)

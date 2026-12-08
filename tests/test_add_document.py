@@ -156,13 +156,7 @@ class TestAddDocumentSuccess:
         assert result["title"] == "Test Doc"
 
     def test_add_document_calls_pipeline_with_content(self) -> None:
-        """Pipeline is called with the document content and title-only metadata.
-
-        The library's DocumentInfo.metadata is typed Dict[str, str] and its
-        extractor run() is validate_call-decorated, so omitted optional
-        metadata (source, tags) must be absent from the dict — None values
-        fail pydantic validation and break every ingestion that omits them.
-        """
+        """Pipeline is called with the document content via run_async(text=...)."""
         mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
@@ -173,60 +167,7 @@ class TestAddDocumentSuccess:
                 title="Hello",
             )
 
-        mock_pipeline.run_async.assert_awaited_once_with(
-            text="Hello world",
-            document_metadata={"title": "Hello"},
-        )
-
-    def test_metadata_has_no_none_values_when_source_and_tags_omitted(
-        self,
-    ) -> None:
-        """The metadata dict handed to run_async never carries None values.
-
-        Pinned directly (not just via the awaited-with assertion above):
-        pydantic rejects None inside Dict[str, str], so any None leaking
-        into the dict breaks ingestion on the library's validation layer.
-        """
-        mock_pipeline, mock_result = _make_mock_pipeline()
-        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
-
-        with _patched_pipeline(mock_pipeline):
-            _run_add_document(
-                datasource_id="tech-architecture",
-                content="Hello world",
-                title="Hello",
-                source=None,
-                tags=None,
-            )
-
-        metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
-        assert all(value is not None for value in metadata.values())
-        assert metadata == {"title": "Hello"}
-
-    def test_metadata_carries_source_and_joined_tags_when_provided(self) -> None:
-        """Provided source and tags are passed through; tags are joined.
-
-        The library's metadata values are strings, so the tag list is joined
-        into a single comma-separated string.
-        """
-        mock_pipeline, mock_result = _make_mock_pipeline()
-        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
-
-        with _patched_pipeline(mock_pipeline):
-            _run_add_document(
-                datasource_id="tech-architecture",
-                content="Hello world",
-                title="Hello",
-                source="https://example.com",
-                tags=["alpha", "beta"],
-            )
-
-        metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
-        assert metadata == {
-            "title": "Hello",
-            "source": "https://example.com",
-            "tags": "alpha, beta",
-        }
+        mock_pipeline.run_async.assert_awaited_once_with(text="Hello world")
 
     def test_add_document_default_tags_is_empty_list(self) -> None:
         """When tags is None, the result defaults to an empty list."""

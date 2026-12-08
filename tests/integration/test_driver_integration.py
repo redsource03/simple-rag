@@ -21,7 +21,6 @@ from simple_rag.graph.query_generator import (
     SchemaVocabulary,
     generate_retrieval_query,
 )
-from simple_rag.schema_loader import list_schemas
 
 pytestmark = pytest.mark.integration
 
@@ -31,35 +30,30 @@ _SEED_VOCABULARY = SchemaVocabulary(
     relationship_types=["CONTAINS", "DEPENDS_ON"],
 )
 
-
-def _expected_index_names() -> list[str]:
-    """Derive expected index names from the actual schemas on disk.
-
-    Instead of hardcoding names (which forces a test edit on every schema
-    change), this derives them from the schemas' 'indexes' declarations plus
-    the unconditional chunk_index.
-    """
-    schemas = list_schemas()
-    labels: set[str] = set()
-    for schema in schemas:
-        labels.update(schema["indexes"])
-
-    names = ["chunk_index"]
-    names.extend(
-        driver_module._index_name_for_label(label) for label in sorted(labels)
-    )
-    return names
+# The four bundled schemas declare these Node Types in their 'indexes' keys
+# (default: Concept, project-plan: Project, research-paper: Paper,
+# tech-architecture: System), plus the unconditional chunk_index. Hard-coded
+# on purpose: deriving expected names from production code would make the
+# assertion tautological — a naming bug would pass silently. A schema edit
+# requires updating this list (spec story 14: contract tests pin actual
+# behavior).
+_EXPECTED_INDEX_NAMES = [
+    "chunk_index",
+    "concept_index",
+    "paper_index",
+    "project_index",
+    "system_index",
+]
 
 
 def _index_names_on_server(graph_driver: Any) -> list[str]:
     """Names of the expected vector indexes present on the real server."""
-    expected = _expected_index_names()
     with graph_driver.session(database="neo4j") as session:
         result = session.run(
             "SHOW INDEXES YIELD name "
             "WHERE name IN $expected "
             "RETURN name",
-            expected=expected,
+            expected=_EXPECTED_INDEX_NAMES,
         )
         return sorted(record["name"] for record in result)
 
@@ -70,13 +64,12 @@ def _index_similarity_functions(graph_driver: Any) -> dict[str, str]:
     Uses SHOW INDEXES to inspect the actual index options. Neo4j 5.x nests
     the similarity function under ``options.indexConfig.vector.similarity_function``.
     """
-    expected = _expected_index_names()
     with graph_driver.session(database="neo4j") as session:
         result = session.run(
             "SHOW INDEXES YIELD name, type, options "
             "WHERE name IN $expected AND type = 'VECTOR' "
             "RETURN name, options",
-            expected=expected,
+            expected=_EXPECTED_INDEX_NAMES,
         )
         sims = {}
         for record in result:
@@ -85,6 +78,16 @@ def _index_similarity_functions(graph_driver: Any) -> dict[str, str]:
             sim = index_config.get("vector.similarity_function", "")
             sims[record["name"]] = sim
         return sims
+
+
+def _ensure_indexes_on_server(graph_driver: Any) -> None:
+    """Ensure the startup index precondition against the container server.
+
+    Production ensures indexes once at MCP server startup; tests that call
+    the tools or retriever directly set up the same precondition explicitly
+    (idempotent — no-ops when indexes already exist).
+    """
+    driver_module.ensure_all_indexes(graph_driver)
 
 
 class TestDriverSingleton:
@@ -120,24 +123,22 @@ class TestVectorIndexManagement:
         """ensure_all_indexes creates chunk_index and schema-declared indexes.
 
         Existence is verified via SHOW INDEXES on the real database — real
-        behavior, not mocks. Expected names are derived from the schemas
-        themselves, so a schema edit plus server restart requires no test
-        change.
+        behavior, not mocks. The expected name list is hard-coded so the
+        contract test pins actual behavior instead of mirroring production
+        code (a naming bug must fail the test).
         """
-        driver_module.ensure_all_indexes(graph_driver)
+        _ensure_indexes_on_server(graph_driver)
 
-        expected = _expected_index_names()
-        assert _index_names_on_server(graph_driver) == expected
+        assert _index_names_on_server(graph_driver) == sorted(_EXPECTED_INDEX_NAMES)
 
     def test_ensure_all_indexes_uses_cosine_similarity(
         self, graph_driver: Any
     ) -> None:
         """Every vector index uses cosine similarity (verified via SHOW INDEXES)."""
-        driver_module.ensure_all_indexes(graph_driver)
+        _ensure_indexes_on_server(graph_driver)
 
         similarities = _index_similarity_functions(graph_driver)
-        expected = _expected_index_names()
-        for name in expected:
+        for name in _EXPECTED_INDEX_NAMES:
             assert name in similarities, f"index '{name}' not found on server"
             # Neo4j returns the similarity function in uppercase
             assert similarities[name].lower() == "cosine", (
@@ -146,11 +147,10 @@ class TestVectorIndexManagement:
 
     def test_ensure_all_indexes_is_idempotent(self, graph_driver: Any) -> None:
         """A second run does not fail and does not duplicate indexes."""
-        driver_module.ensure_all_indexes(graph_driver)
-        driver_module.ensure_all_indexes(graph_driver)
+        _ensure_indexes_on_server(graph_driver)
+        _ensure_indexes_on_server(graph_driver)
 
-        expected = _expected_index_names()
-        assert _index_names_on_server(graph_driver) == expected
+        assert _index_names_on_server(graph_driver) == sorted(_EXPECTED_INDEX_NAMES)
 
 
 class TestGeneratedQueryAgainstSeededGraph:
@@ -206,9 +206,8 @@ class TestGeneratedQueryAgainstSeededGraph:
     ) -> None:
         """VectorCypherRetriever accepts the generated tail against the real
         server (construction validates the index and query shape)."""
-        driver_module.ensure_all_indexes(graph_driver)
-        retriever = VectorCypherRetriever(
-            driver=graph_driver,
+        _ensure_indexes_on_server(graph_driver)
+        retriever = VectorCypherRetriever(            driver=graph_driver,
             index_name="chunk_index",
             retrieval_query=generate_retrieval_query(schema_vocabulary=_SEED_VOCABULARY),
         )
