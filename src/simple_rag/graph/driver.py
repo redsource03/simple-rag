@@ -43,6 +43,14 @@ def _get_driver() -> GraphDatabase.Driver:
     return _driver
 
 
+def _index_name_for_label(label: str) -> str:
+    """Vector index name for a Node Type label: lowercase snake_case + '_index'.
+
+    Example: ``'System'`` -> ``'system_index'``.
+    """
+    return f"{label.lower().replace(' ', '_').replace('-', '_')}_index"
+
+
 def ensure_all_indexes(
     driver: GraphDatabase.Driver,
     schemas_dir: Optional[str | Path] = None,
@@ -83,8 +91,7 @@ def ensure_all_indexes(
     # chunk_index is always created; one index per declared label, in sorted order.
     index_specs = [(_CHUNK_INDEX, "Chunk")]
     index_specs.extend(
-        (f"{label.lower().replace(' ', '_').replace('-', '_')}_index", label)
-        for label in sorted(indexed_labels)
+        (_index_name_for_label(label), label) for label in sorted(indexed_labels)
     )
 
     try:

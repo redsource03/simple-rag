@@ -46,8 +46,7 @@ def _expected_index_names() -> list[str]:
 
     names = ["chunk_index"]
     names.extend(
-        f"{label.lower().replace(' ', '_').replace('-', '_')}_index"
-        for label in sorted(labels)
+        driver_module._index_name_for_label(label) for label in sorted(labels)
     )
     return names
 
