@@ -162,17 +162,17 @@ async def add_document(
 
         # Run the knowledge graph pipeline on the text. The title is passed
         # as document_metadata so the Document node carries it — the
-        # retrieval query surfaces doc.title as document_title. Tags are
-        # joined because the library's DocumentInfo metadata schema expects
-        # string values.
-        result = await kg_pipeline.run_async(
-            text=content,
-            document_metadata={
-                "title": title,
-                "source": source,
-                "tags": ", ".join(tags) if tags else None,
-            },
-        )
+        # retrieval query surfaces doc.title as document_title. Omitted
+        # optional values are left out of the dict entirely: the library's
+        # DocumentInfo.metadata is typed Dict[str, str] and pydantic
+        # validation rejects None values inside it. Tags are joined because
+        # metadata values must be strings.
+        metadata: dict[str, str] = {"title": title}
+        if source is not None:
+            metadata["source"] = source
+        if tags:
+            metadata["tags"] = ", ".join(tags)
+        result = await kg_pipeline.run_async(text=content, document_metadata=metadata)
 
         counts = _count_extraction(kg_pipeline, result, datasource_id)
 

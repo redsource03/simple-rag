@@ -31,6 +31,16 @@ _GATED_DOCUMENT_TITLE = "Phoenix Onboarding Plan"
 _GATED_SCHEMA_ID = "project-plan"
 
 
+def _assert_ingest_succeeded(result: dict, title: str) -> None:
+    """Fail loud when a real ingestion returned the error status or extracted
+    no entities (extraction is broken)."""
+    assert result["status"] == "success", f"add_document failed: {result.get('error')}"
+    assert result["title"] == title
+    assert result["entities_extracted"] > 0, (
+        "add_document extracted no entities — extraction is broken"
+    )
+
+
 class TestAddDocumentSearchRoundTrip:
     async def test_ingest_then_search_round_trip(self, llm_enabled: None) -> None:
         """Ingest via the real add_document tool, then search via the real
@@ -56,14 +66,7 @@ class TestAddDocumentSearchRoundTrip:
             source="integration-test",
             tags=["integration", "gated"],
         )
-        assert ingest_result["status"] == "success", (
-            f"add_document failed: {ingest_result.get('error')}"
-        )
-        assert ingest_result["title"] == _GATED_DOCUMENT_TITLE
-        # Nonzero extraction counts: the pipeline really wrote entities.
-        assert ingest_result["entities_extracted"] > 0, (
-            "add_document extracted no entities — extraction is broken"
-        )
+        _assert_ingest_succeeded(ingest_result, _GATED_DOCUMENT_TITLE)
 
         # --- Search through the real tool --------------------------------
         search_result = await search(
@@ -96,3 +99,28 @@ class TestAddDocumentSearchRoundTrip:
         assert all(
             _GATED_DOCUMENT_TITLE in content for content in result_contents
         ), f"every result must reference the ingested document: {result_contents}"
+
+    async def test_ingest_without_optional_metadata(self, llm_enabled: None) -> None:
+        """Ingestion with source and tags omitted succeeds end-to-end.
+
+        The optional parameters are the common path in real use, and pydantic
+        inside the library rejects None metadata values — so this pins the
+        omitted-optional-metadata path against the real pipeline, not just a
+        mocked one.
+        """
+        from simple_rag.graph import driver as driver_module
+        from simple_rag.tools.add_document import add_document
+
+        # Same precondition as the round-trip test: indexes ensured once at
+        # startup (idempotent — no-ops when indexes already exist).
+        driver_module.ensure_all_indexes(driver_module._get_driver())
+
+        title = "Phoenix Minimal Ingest"
+        result = await add_document(
+            datasource_id=_GATED_SCHEMA_ID,
+            content=_GATED_DOCUMENT_CONTENT,
+            title=title,
+        )
+        _assert_ingest_succeeded(result, title)
+        assert result["source"] is None
+        assert result["tags"] == []
