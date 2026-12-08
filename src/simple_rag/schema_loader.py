@@ -68,8 +68,6 @@ def load_schema(
     result = dict(data)
     result["id"] = datasource_id
 
-    # Validate indexes: must be present and a list of this schema's node
-    # types. Malformed declarations fail loudly at load time.
     if "indexes" not in result or not isinstance(result["indexes"], list):
         raise ValueError(
             f"Schema '{datasource_id}' is missing or has invalid 'indexes' key. "
@@ -104,9 +102,6 @@ def list_schemas(schemas_dir: str | None | Path = None) -> list[dict[str, Any]]:
     for path in sorted(schemas_dir.glob("*.yaml")):
         schema = load_schema(path.stem, schemas_dir=str(schemas_dir))
         if schema is None:
-            # Malformed schema (unparseable YAML, missing required keys):
-            # pre-existing skip semantics. Only the spec'd 'indexes'
-            # validation raises (see load_schema).
             continue
         schemas.append({
             "id": schema["id"],

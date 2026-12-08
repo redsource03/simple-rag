@@ -42,7 +42,6 @@ def _get_kg_pipeline(
     llm = _get_llm()
     embedder = _get_embedder()
 
-    # Get driver (indexes are now ensured at server startup, not here)
     driver = _get_driver()
 
     # Build the pipeline

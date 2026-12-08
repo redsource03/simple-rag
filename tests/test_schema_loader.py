@@ -136,8 +136,6 @@ class TestLoadSchema:
         the spec mandates."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
-        # Tab after a colon is a hard YAML scanner error (genuinely
-        # unparseable, unlike a plain string scalar).
         (bad_dir / "invalid.yaml").write_text("node_types:\t[X\n  broken: : :\n")
         result = schema_loader.load_schema("invalid", schemas_dir=str(bad_dir))
         assert result is None
@@ -223,7 +221,7 @@ class TestListSchemas:
             Path(self._schemas_dir),
             "bad",
             node_types=["X", "Y"],
-            indexes=["Z"],  # Z not in node_types -> ValueError
+            indexes=["Z"],
         )
         with pytest.raises(ValueError, match="has invalid index entry 'Z'"):
             schema_loader.list_schemas(schemas_dir=self._schemas_dir)

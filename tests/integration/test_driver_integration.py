@@ -127,7 +127,6 @@ class TestVectorIndexManagement:
         similarities = _index_similarity_functions(graph_driver)
         for name in _EXPECTED_INDEX_NAMES:
             assert name in similarities, f"index '{name}' not found on server"
-            # Neo4j returns the similarity function in uppercase
             assert (
                 similarities[name].lower() == "cosine"
             ), f"index '{name}' uses '{similarities[name]}' instead of cosine"
@@ -140,7 +139,7 @@ class TestVectorIndexManagement:
         The fixture ran the first pass at setup; this test runs it again
         explicitly and asserts nothing changed.
         """
-        driver_module.ensure_all_indexes(graph_driver)  # explicit second run
+        driver_module.ensure_all_indexes(graph_driver)
 
         assert _index_names_on_server(graph_driver) == sorted(_EXPECTED_INDEX_NAMES)
 

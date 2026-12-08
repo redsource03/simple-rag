@@ -19,10 +19,8 @@ from simple_rag.schema_loader import list_schemas
 
 logger = logging.getLogger(__name__)
 
-# Global singleton
 _driver: Optional[GraphDatabase.Driver] = None
 
-# Default vector index name for chunks (always ensured)
 _CHUNK_INDEX = "chunk_index"
 
 
@@ -104,7 +102,6 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
     neo4j_config = Neo4jConfig.from_env()
     provider_config = ProviderConfig.from_env()
 
-    # chunk_index is always created; one index per declared label, in sorted order.
     index_specs = [(_CHUNK_INDEX, "Chunk")]
     index_specs.extend(
         (_index_name_for_label(label), label) for label in sorted(indexed_labels_from_schemas())
@@ -130,14 +127,6 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
                             similarity_fn="cosine",
                         )
                     except Neo4jGraphRagError:
-                        # create_vector_index wraps every server-side
-                        # CREATE VECTOR INDEX failure (including ClientError
-                        # subclasses like Forbidden) in Neo4jIndexError.
-                        # Per User Story 7 the server must still boot when
-                        # the database is reachable but index creation is
-                        # refused; the warning keeps it visible. Cypher
-                        # errors from the SHOW INDEXES probe above are
-                        # deliberately NOT caught here — they propagate.
                         logger.warning(
                             "Failed to create vector index '%s'", index_name, exc_info=True
                         )
@@ -146,9 +135,4 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
                 else:
                     logger.debug("Vector index '%s' already exists", index_name)
     except (ServiceUnavailable, SessionExpired, ClientError, Neo4jGraphRagError):
-        # Reachability, session expiry, credentials, and library-level
-        # failures are best-effort; don't block server startup. The loud
-        # warning keeps a deployment misconfiguration visible in the log.
-        # Configuration errors (bad/missing schema 'indexes') were raised
-        # above, before any Neo4j call, and still propagate loudly.
         logger.warning("Failed to ensure vector indexes", exc_info=True)

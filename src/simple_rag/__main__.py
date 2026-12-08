@@ -28,7 +28,7 @@ def _configure_logging() -> None:
     """
     root = logging.getLogger()
     if root.handlers:
-        return  # caller (or a test harness) already configured logging
+        return
     level_name = os.getenv("LOG_LEVEL", "INFO").upper()
     level = getattr(logging, level_name, None)
     if not isinstance(level, int):

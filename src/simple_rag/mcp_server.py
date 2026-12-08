@@ -24,10 +24,6 @@ def create_mcp_server(config: AppConfig) -> FastMCP:
     Returns:
         A configured ``FastMCP`` instance with all tools registered.
     """
-    # Ensure vector indexes exist at startup. Configuration errors (bad
-    # schema 'indexes') propagate loudly so misconfiguration is impossible to
-    # miss; connectivity errors are caught and logged as warnings inside
-    # ensure_all_indexes() so the server still boots.
     ensure_all_indexes(_get_driver())
     logger.info("Startup index check complete")
 
