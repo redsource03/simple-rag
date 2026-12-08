@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from neo4j.exceptions import AuthError, Neo4jError, ServiceUnavailable
+from neo4j_graphrag.exceptions import Neo4jIndexError
 from simple_rag import schema_loader
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph import driver
@@ -334,6 +335,35 @@ class TestEnsureAllIndexes:
             assert "Failed to ensure vector indexes" in caplog.text
             # Failed before creating any index
             MockCreateIndex.assert_not_called()
+
+    def test_ensure_all_indexes_warns_on_index_creation_failure(
+        self, indexes_mocks, caplog
+    ) -> None:
+        """A server-side CREATE failure (wrapped by neo4j-graphrag as
+        Neo4jIndexError) doesn't crash startup; logs a warning naming the
+        index.
+
+        create_vector_index wraps every server-side failure of its CREATE
+        VECTOR INDEX in Neo4jIndexError (a library error, not a Neo4jError).
+        Per User Story 7 the server must still boot when the database is
+        reachable but refuses index creation — the warning keeps the
+        failure visible instead of silently unindexed.
+        """
+        mocks = indexes_mocks([_schema("schema1", ["System"], ["System"])])
+        create_error = Neo4jIndexError("Neo4j vector index creation failed: Forbidden")
+
+        with (
+            mocks.list_schemas_patch,
+            patch.object(driver, "create_vector_index", side_effect=create_error),
+        ):
+            # Should not raise — logs warning instead
+            with caplog.at_level("WARNING"):
+                driver.ensure_all_indexes(mocks.driver)
+
+            assert "Failed to create vector index 'chunk_index'" in caplog.text
+            # chunk_index failed, but the loop continued: system_index was
+            # also attempted (and failed the same way), and startup survived.
+            assert "Failed to create vector index 'system_index'" in caplog.text
 
     def test_ensure_all_indexes_propagates_non_connectivity_errors(self, indexes_mocks) -> None:
         """Non-connectivity failures propagate loudly instead of being

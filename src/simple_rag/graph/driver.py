@@ -10,7 +10,8 @@ import re
 from typing import Optional
 
 from neo4j import GraphDatabase
-from neo4j.exceptions import AuthError, ServiceUnavailable, SessionExpired
+from neo4j.exceptions import ClientError, ServiceUnavailable, SessionExpired
+from neo4j_graphrag.exceptions import Neo4jGraphRagError
 from neo4j_graphrag.indexes import create_vector_index
 
 from simple_rag.config import Neo4jConfig, ProviderConfig
@@ -86,12 +87,14 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
         - Chunk index is always created because Chunk nodes exist regardless of schema.
         - Configuration mistakes (bad/missing ``indexes``) propagate loudly —
           the server would boot unindexed and fail later at query time.
-        - Connection/auth failures (ServiceUnavailable, SessionExpired,
-          AuthError) are caught and logged as warnings; server still boots
-          (User Story 7: a transient database outage or bad credentials must
-          not take down the MCP surface, and the loud warning makes a
-          misconfiguration visible in the startup log). Server-side query
-          errors (Neo4jError) still propagate.
+        - Database-side failures (Neo4j unreachable, bad credentials, and
+          server-side index-creation errors wrapped by neo4j-graphrag as
+          ``Neo4jGraphRagError``) are caught and logged as warnings; the
+          server still boots (User Story 7: a transient database outage or
+          bad credentials must not take down the MCP surface, and the loud
+          warning makes a misconfiguration visible in the startup log).
+          Server-side query errors raised as ``Neo4jError`` (e.g. a Cypher
+          failure on SHOW INDEXES) still propagate loudly.
         - Uses ``SHOW INDEXES`` to check existence (works across Neo4j 4.x/5.x).
 
     Raises:
@@ -117,21 +120,35 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
                     )
                 )
                 if not existing_indexes:
-                    create_vector_index(
-                        driver,
-                        index_name,
-                        label=label,
-                        embedding_property="embedding",
-                        dimensions=provider_config.embedding_dimension,
-                        similarity_fn="cosine",
-                    )
-                    logger.info("Created vector index '%s'", index_name)
+                    try:
+                        create_vector_index(
+                            driver,
+                            index_name,
+                            label=label,
+                            embedding_property="embedding",
+                            dimensions=provider_config.embedding_dimension,
+                            similarity_fn="cosine",
+                        )
+                    except Neo4jGraphRagError:
+                        # create_vector_index wraps every server-side
+                        # CREATE VECTOR INDEX failure (including ClientError
+                        # subclasses like Forbidden) in Neo4jIndexError.
+                        # Per User Story 7 the server must still boot when
+                        # the database is reachable but index creation is
+                        # refused; the warning keeps it visible. Cypher
+                        # errors from the SHOW INDEXES probe above are
+                        # deliberately NOT caught here — they propagate.
+                        logger.warning(
+                            "Failed to create vector index '%s'", index_name, exc_info=True
+                        )
+                    else:
+                        logger.info("Created vector index '%s'", index_name)
                 else:
                     logger.debug("Vector index '%s' already exists", index_name)
-    except (ServiceUnavailable, SessionExpired, AuthError):
-        # Connection/auth failures are best-effort; don't block server startup.
-        # AuthError is caught alongside connectivity failures per User Story 7:
-        # credentials are deployment configuration like reachability, and the
-        # loud warning makes a misconfiguration visible in the startup log.
-        # Cypher-level errors (Neo4jError) still propagate loudly.
+    except (ServiceUnavailable, SessionExpired, ClientError, Neo4jGraphRagError):
+        # Reachability, session expiry, credentials, and library-level
+        # failures are best-effort; don't block server startup. The loud
+        # warning keeps a deployment misconfiguration visible in the log.
+        # Configuration errors (bad/missing schema 'indexes') were raised
+        # above, before any Neo4j call, and still propagate loudly.
         logger.warning("Failed to ensure vector indexes", exc_info=True)
