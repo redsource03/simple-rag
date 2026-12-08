@@ -4,6 +4,8 @@ Usage:
     python -m simple_rag
 """
 
+import logging
+import os
 import sys
 from pathlib import Path
 
@@ -16,8 +18,32 @@ from simple_rag.config import AppConfig
 from simple_rag.mcp_server import create_mcp_server
 
 
+def _configure_logging() -> None:
+    """Attach a stderr handler to the root logger unless one is already configured.
+
+    Without this, ``logger.warning`` calls made before FastMCP configures its
+    own ``fastmcp`` logger (e.g. the startup index-check warning) would be
+    silently dropped — the root logger has no handlers by default. The level
+    comes from LOG_LEVEL (default INFO), matching MCPConfig.log_level.
+    """
+    root = logging.getLogger()
+    if root.handlers:
+        return
+    level_name = os.getenv("LOG_LEVEL", "INFO").upper()
+    level = getattr(logging, level_name, None)
+    if not isinstance(level, int):
+        level = logging.INFO
+    handler = logging.StreamHandler()
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    root.addHandler(handler)
+    root.setLevel(level)
+
+
 def main() -> None:
     """Start the MCP server."""
+    _configure_logging()
     config = AppConfig.from_env()
     server = create_mcp_server(config)
     server.run(

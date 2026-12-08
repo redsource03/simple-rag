@@ -3,6 +3,8 @@
 # Minimal generic placeholder; a future spec will define the real default schema.
 node_types:
   - Concept
+indexes:
+  - Concept
 relationship_types:
   - RELATED_TO
 patterns:

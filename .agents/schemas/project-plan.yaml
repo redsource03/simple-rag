@@ -8,6 +8,8 @@ node_types:
   - Stakeholder
   - Risk
   - Constraint
+indexes:
+  - Project
 relationship_types:
   - CONTAINS
   - DEPENDS_ON

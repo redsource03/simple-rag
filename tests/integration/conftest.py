@@ -309,3 +309,15 @@ def _pin_ollama_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
     yield
+
+
+@pytest.fixture
+def ensure_indexes_on_server_graph(graph_driver: Any) -> None:
+    """Run the startup-index precondition against the container, once.
+
+    Production ensures indexes once at MCP server startup; tests that reach
+    the container directly (via the env-redirected config, tools, or an
+    explicit driver) set up the same precondition explicitly through this
+    fixture. Idempotent — no-ops when the indexes already exist.
+    """
+    driver_module.ensure_all_indexes(graph_driver)

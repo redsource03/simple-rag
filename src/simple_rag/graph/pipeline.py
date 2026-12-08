@@ -8,7 +8,7 @@ LLM factory, and graph driver.
 from neo4j_graphrag.components.text_splitters.fixed_size_splitter import FixedSizeSplitter
 from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
 
-from simple_rag.graph.driver import _ensure_vector_index, _get_driver
+from simple_rag.graph.driver import _get_driver
 from simple_rag.llm.factory import _get_embedder, _get_llm
 from simple_rag.schema_loader import build_pipeline_config
 
@@ -42,9 +42,7 @@ def _get_kg_pipeline(
     llm = _get_llm()
     embedder = _get_embedder()
 
-    # Ensure vector indexes exist
     driver = _get_driver()
-    _ensure_vector_index(driver)
 
     # Build the pipeline
     pipeline = SimpleKGPipeline(

@@ -2,22 +2,26 @@
 
 Provides:
 - ``_get_driver()`` — singleton driver instance
-- ``_ensure_vector_index()`` — creates chunk_index and entity_index if missing
+- ``ensure_all_indexes()`` — creates schema-declared indexes at startup
 """
 
+import logging
+import re
 from typing import Optional
 
 from neo4j import GraphDatabase
+from neo4j.exceptions import ClientError, ServiceUnavailable, SessionExpired
+from neo4j_graphrag.exceptions import Neo4jGraphRagError
 from neo4j_graphrag.indexes import create_vector_index
 
 from simple_rag.config import Neo4jConfig, ProviderConfig
+from simple_rag.schema_loader import list_schemas
 
-# Global singleton
+logger = logging.getLogger(__name__)
+
 _driver: Optional[GraphDatabase.Driver] = None
 
-# Default vector index names
 _CHUNK_INDEX = "chunk_index"
-_ENTITY_INDEX = "entity_index"
 
 
 def _get_driver() -> GraphDatabase.Driver:
@@ -39,51 +43,96 @@ def _get_driver() -> GraphDatabase.Driver:
     return _driver
 
 
-def _ensure_vector_index(driver: GraphDatabase.Driver) -> None:
-    """Create vector indexes for chunks and entities if they don't exist.
+def _index_name_for_label(label: str) -> str:
+    """Vector index name for a Node Type label: lowercase snake_case + '_index'.
 
-    Creates:
-        - ``chunk_index``: for Chunk nodes with embedding property
-        - ``entity_index``: for Entity nodes with embedding property
+    Examples: ``'System'`` -> ``'system_index'``,
+    ``'ProjectPlan'`` -> ``'project_plan_index'``. Converts CamelCase to
+    snake_case, spaces to underscores, then lowercases — so a label with
+    multiple words or spaces still yields a valid Neo4j index name.
+    """
+    snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", label)
+    snake = re.sub(r"[^A-Za-z0-9]+", "_", snake)
+    return f"{snake.lower().strip('_')}_index"
+
+
+def indexed_labels_from_schemas() -> set[str]:
+    """Deduplicated set of Node Type labels declared in schemas' ``indexes`` keys.
+
+    Scans every schema in ``.agents/schemas/`` and collects the union of their
+    ``indexes`` declarations. Schema-level declarations are validated by
+    load_schema() (called by list_schemas), so a malformed ``indexes`` list
+    raises ValueError here and breaks startup loudly — never degrades silently.
+    """
+    indexed_labels: set[str] = set()
+    for schema in list_schemas():
+        indexed_labels.update(schema["indexes"])
+    return indexed_labels
+
+
+def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
+    """Create schema-declared vector indexes and chunk_index if they don't exist.
+
+    Ensures one vector index per Node Type label declared in any schema's
+    ``indexes`` list (deduplicated and shared across schemas), plus the
+    chunk_index unconditionally. All indexes use cosine similarity.
 
     Args:
         driver: The Neo4j driver instance.
 
     Notes:
-        Uses ``SHOW INDEXES`` to check existence (works across Neo4j 4.x/5.x).
-        Exceptions are silently caught — index creation is best-effort.
+        - Index naming: ``{label}_index`` in lowercase snake_case.
+        - Chunk index is always created because Chunk nodes exist regardless of schema.
+        - Configuration mistakes (bad/missing ``indexes``) propagate loudly —
+          the server would boot unindexed and fail later at query time.
+        - Database-side failures (Neo4j unreachable, bad credentials, and
+          server-side index-creation errors wrapped by neo4j-graphrag as
+          ``Neo4jGraphRagError``) are caught and logged as warnings; the
+          server still boots (User Story 7: a transient database outage or
+          bad credentials must not take down the MCP surface, and the loud
+          warning makes a misconfiguration visible in the startup log).
+          Server-side query errors raised as ``Neo4jError`` (e.g. a Cypher
+          failure on SHOW INDEXES) still propagate loudly.
+        - Uses ``SHOW INDEXES`` to check existence (works across Neo4j 4.x/5.x).
+
+    Raises:
+        ValueError: If a discovered schema declares a missing or invalid
+            ``indexes`` list (entry not among the schema's node types).
     """
     neo4j_config = Neo4jConfig.from_env()
     provider_config = ProviderConfig.from_env()
 
-    indexes_to_create = [
-        {"name": _CHUNK_INDEX, "label": "Chunk", "embedding_property": "embedding"},
-        {"name": _ENTITY_INDEX, "label": "Entity", "embedding_property": "embedding"},
-    ]
+    index_specs = [(_CHUNK_INDEX, "Chunk")]
+    index_specs.extend(
+        (_index_name_for_label(label), label) for label in sorted(indexed_labels_from_schemas())
+    )
 
     try:
         with driver.session(database=neo4j_config.database) as session:
-            for index_config in indexes_to_create:
-                index_name = index_config["name"]
-                label = index_config["label"]
-                embedding_property = index_config["embedding_property"]
-
-                # Check if index already exists
-                result = session.run(
-                    "SHOW INDEXES WHERE name = $index_name",
-                    index_name=index_name,
-                )
-                existing_indexes = list(result)
-
-                if not existing_indexes:
-                    create_vector_index(
-                        driver,
-                        index_name,
-                        label=label,
-                        embedding_property=embedding_property,
-                        dimensions=provider_config.embedding_dimension,
-                        similarity_fn="euclidean",
+            for index_name, label in index_specs:
+                existing_indexes = list(
+                    session.run(
+                        "SHOW INDEXES WHERE name = $index_name",
+                        index_name=index_name,
                     )
-    except Exception:
-        # Index creation is best-effort; don't block pipeline creation
-        pass
+                )
+                if not existing_indexes:
+                    try:
+                        create_vector_index(
+                            driver,
+                            index_name,
+                            label=label,
+                            embedding_property="embedding",
+                            dimensions=provider_config.embedding_dimension,
+                            similarity_fn="cosine",
+                        )
+                    except Neo4jGraphRagError:
+                        logger.warning(
+                            "Failed to create vector index '%s'", index_name, exc_info=True
+                        )
+                    else:
+                        logger.info("Created vector index '%s'", index_name)
+                else:
+                    logger.debug("Vector index '%s' already exists", index_name)
+    except (ServiceUnavailable, SessionExpired, ClientError, Neo4jGraphRagError):
+        logger.warning("Failed to ensure vector indexes", exc_info=True)

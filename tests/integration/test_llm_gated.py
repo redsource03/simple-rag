@@ -32,7 +32,9 @@ _GATED_SCHEMA_ID = "project-plan"
 
 
 class TestAddDocumentSearchRoundTrip:
-    async def test_ingest_then_search_round_trip(self, llm_enabled: None) -> None:
+    async def test_ingest_then_search_round_trip(
+        self, llm_enabled: None, ensure_indexes_on_server_graph: None
+    ) -> None:
         """Ingest via the real add_document tool, then search via the real
         search tool, against the container database.
 

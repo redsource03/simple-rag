@@ -8,6 +8,8 @@ node_types:
   - Method
   - Result
   - Citation
+indexes:
+  - Paper
 relationship_types:
   - WRITES
   - AFFILIATED_WITH

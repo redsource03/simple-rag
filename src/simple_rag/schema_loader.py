@@ -17,6 +17,7 @@ import yaml
 # __file__ is <repo>/src/simple_rag/schema_loader.py; parents[2] is <repo>.
 _DEFAULT_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / ".agents" / "schemas"
 
+# Keys every schema YAML must declare; 'indexes' is validated separately below.
 _REQUIRED_KEYS = {"node_types", "relationship_types", "patterns", "description"}
 
 
@@ -33,7 +34,15 @@ def load_schema(
 
     Returns:
         A dict with keys ``node_types``, ``relationship_types``, ``patterns``,
-        ``description``, or ``None`` if the schema is not found or invalid.
+        ``description``, ``indexes``, and ``id``, or ``None`` if the schema
+        file is not found or is malformed (unparseable YAML, missing required
+        keys) — the loader's pre-existing skip semantics.
+
+    Raises:
+        ValueError: If the schema is found but its ``indexes`` key is
+            missing or invalid (not a list, or containing an entry outside
+            ``node_types``). Index declarations fail loudly: a silently
+            skipped declaration would produce an unindexed domain.
     """
     if not isinstance(datasource_id, str) or not datasource_id:
         return None
@@ -58,6 +67,20 @@ def load_schema(
 
     result = dict(data)
     result["id"] = datasource_id
+
+    if "indexes" not in result or not isinstance(result["indexes"], list):
+        raise ValueError(
+            f"Schema '{datasource_id}' is missing or has invalid 'indexes' key. "
+            f"Expected a list of node types."
+        )
+    node_types = set(result["node_types"])
+    for index in result["indexes"]:
+        if index not in node_types:
+            raise ValueError(
+                f"Schema '{datasource_id}' has invalid index entry '{index}'. "
+                f"Must be one of: {sorted(node_types)}"
+            )
+
     return result
 
 
@@ -69,7 +92,7 @@ def list_schemas(schemas_dir: str | None | Path = None) -> list[dict[str, Any]]:
 
     Returns:
         A list of dicts with ``id``, ``description``, ``node_types``,
-        ``relationship_types`` for each valid schema.
+        ``relationship_types``, and ``indexes`` for each valid schema.
     """
     schemas_dir = Path(schemas_dir or _DEFAULT_SCHEMAS_DIR)
     if not schemas_dir.is_dir():
@@ -78,13 +101,15 @@ def list_schemas(schemas_dir: str | None | Path = None) -> list[dict[str, Any]]:
     schemas: list[dict[str, Any]] = []
     for path in sorted(schemas_dir.glob("*.yaml")):
         schema = load_schema(path.stem, schemas_dir=str(schemas_dir))
-        if schema is not None:
-            schemas.append({
-                "id": schema["id"],
-                "description": schema["description"],
-                "node_types": schema["node_types"],
-                "relationship_types": schema["relationship_types"],
-            })
+        if schema is None:
+            continue
+        schemas.append({
+            "id": schema["id"],
+            "description": schema["description"],
+            "node_types": schema["node_types"],
+            "relationship_types": schema["relationship_types"],
+            "indexes": schema["indexes"],
+        })
     return schemas
 
 

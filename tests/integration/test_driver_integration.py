@@ -30,20 +30,54 @@ _SEED_VOCABULARY = SchemaVocabulary(
     relationship_types=["CONTAINS", "DEPENDS_ON"],
 )
 
-# Index names created by driver_module._ensure_vector_index.
-_EXPECTED_INDEX_NAMES = ["chunk_index", "entity_index"]
+# The four bundled schemas declare these Node Types in their 'indexes' keys
+# (default: Concept, project-plan: Project, research-paper: Paper,
+# tech-architecture: System), plus the unconditional chunk_index. Hard-coded
+# on purpose: deriving expected names from production code would make the
+# assertion tautological — a naming bug would pass silently. A schema edit
+# requires updating this list (spec story 14: contract tests pin actual
+# behavior).
+_EXPECTED_INDEX_NAMES = [
+    "chunk_index",
+    "concept_index",
+    "paper_index",
+    "project_index",
+    "system_index",
+]
 
 
 def _index_names_on_server(graph_driver: Any) -> list[str]:
     """Names of the expected vector indexes present on the real server."""
     with graph_driver.session(database="neo4j") as session:
         result = session.run(
-            "SHOW INDEXES YIELD name "
-            "WHERE name IN $expected "
-            "RETURN name",
+            "SHOW INDEXES YIELD name WHERE name IN $expected RETURN name",
             expected=_EXPECTED_INDEX_NAMES,
         )
         return sorted(record["name"] for record in result)
+
+
+def _index_similarity_functions(graph_driver: Any) -> dict[str, str]:
+    """Map each expected vector index name to its similarity function.
+
+    Uses SHOW INDEXES restricted to VECTOR-type indexes to inspect the
+    actual index options. Neo4j 5.x nests the similarity function under
+    ``options.indexConfig.vector.similarity_function``.
+    """
+    with graph_driver.session(database="neo4j") as session:
+        result = session.run(
+            "SHOW INDEXES YIELD name, type, options "
+            "WHERE name IN $expected AND type = 'VECTOR' "
+            "RETURN name, type, options",
+            expected=_EXPECTED_INDEX_NAMES,
+        )
+        records = list(result)
+    sims = {}
+    for record in records:
+        options = record["options"] or {}
+        index_config = options.get("indexConfig", {})
+        sim = index_config.get("vector.similarity_function", "")
+        sims[record["name"]] = sim
+    return sims
 
 
 class TestDriverSingleton:
@@ -73,24 +107,41 @@ class TestDriverSingleton:
 
 
 class TestVectorIndexManagement:
-    def test_ensure_vector_index_creates_indexes_on_real_server(
-        self, graph_driver: Any
+    def test_ensure_all_indexes_creates_indexes_on_real_server(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
-        """_ensure_vector_index creates chunk_index and entity_index.
+        """ensure_all_indexes creates chunk_index and schema-declared indexes.
 
         Existence is verified via SHOW INDEXES on the real database — real
-        behavior, not mocks.
+        behavior, not mocks. The expected name list is hard-coded so the
+        contract test pins actual behavior instead of mirroring production
+        code (a naming bug must fail the test). The indexes already exist:
+        the ensure_indexes_on_server_graph fixture ran them at setup.
         """
-        driver_module._ensure_vector_index(graph_driver)
+        assert _index_names_on_server(graph_driver) == sorted(_EXPECTED_INDEX_NAMES)
 
-        assert _index_names_on_server(graph_driver) == _EXPECTED_INDEX_NAMES
+    def test_ensure_all_indexes_uses_cosine_similarity(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """Every vector index uses cosine similarity (verified via SHOW INDEXES)."""
+        similarities = _index_similarity_functions(graph_driver)
+        for name in _EXPECTED_INDEX_NAMES:
+            assert name in similarities, f"index '{name}' not found on server"
+            assert (
+                similarities[name].lower() == "cosine"
+            ), f"index '{name}' uses '{similarities[name]}' instead of cosine"
 
-    def test_ensure_vector_index_is_idempotent(self, graph_driver: Any) -> None:
-        """A second run does not fail and does not duplicate indexes."""
-        driver_module._ensure_vector_index(graph_driver)
-        driver_module._ensure_vector_index(graph_driver)
+    def test_ensure_all_indexes_is_idempotent(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A second run does not fail and does not duplicate indexes.
 
-        assert _index_names_on_server(graph_driver) == _EXPECTED_INDEX_NAMES
+        The fixture ran the first pass at setup; this test runs it again
+        explicitly and asserts nothing changed.
+        """
+        driver_module.ensure_all_indexes(graph_driver)
+
+        assert _index_names_on_server(graph_driver) == sorted(_EXPECTED_INDEX_NAMES)
 
 
 class TestGeneratedQueryAgainstSeededGraph:
@@ -142,11 +193,12 @@ class TestGeneratedQueryAgainstSeededGraph:
         assert seed_write_shape["orphan_name"] not in connection_names
 
     def test_generated_query_runs_through_real_retriever_construction(
-        self, graph_driver: Any
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
         """VectorCypherRetriever accepts the generated tail against the real
-        server (construction validates the index and query shape)."""
-        driver_module._ensure_vector_index(graph_driver)
+        server (construction validates the index and query shape). The
+        chunk_index already exists via the ensure_indexes_on_server_graph
+        fixture."""
         retriever = VectorCypherRetriever(
             driver=graph_driver,
             index_name="chunk_index",

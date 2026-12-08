@@ -58,7 +58,7 @@ class TestRetrievalQueryCompilesOnRealServer:
     ) -> None:
         """VectorCypherRetriever accepts the generated tail (construction is
         where an invalid retrieval_query would raise)."""
-        driver_module._ensure_vector_index(graph_driver)
+        driver_module.ensure_all_indexes(graph_driver)
         retriever = VectorCypherRetriever(
             driver=graph_driver,
             index_name="chunk_index",

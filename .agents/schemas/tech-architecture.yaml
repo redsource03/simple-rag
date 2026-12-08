@@ -7,6 +7,8 @@ node_types:
   - Dependency
   - Service
   - Module
+indexes:
+  - System
 relationship_types:
   - DEPENDS_ON
   - PROXIES_TO

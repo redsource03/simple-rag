@@ -4,10 +4,15 @@ Creates the ``FastMCP`` server, registers all tools, and provides
 the ``create_mcp_server(config)`` factory used by ``__main__.py``.
 """
 
+import logging
+
 from fastmcp import FastMCP
 
 from simple_rag.config import AppConfig
+from simple_rag.graph.driver import _get_driver, ensure_all_indexes
 from simple_rag.tools import add_document, list_schemas, search
+
+logger = logging.getLogger(__name__)
 
 
 def create_mcp_server(config: AppConfig) -> FastMCP:
@@ -19,6 +24,9 @@ def create_mcp_server(config: AppConfig) -> FastMCP:
     Returns:
         A configured ``FastMCP`` instance with all tools registered.
     """
+    ensure_all_indexes(_get_driver())
+    logger.info("Startup index check complete")
+
     server = FastMCP(
         name=config.mcp.server_name,
         instructions=(
