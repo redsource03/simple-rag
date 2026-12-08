@@ -46,14 +46,26 @@ _EXPECTED_INDEX_NAMES = [
 ]
 
 
-def _index_names_on_server(graph_driver: Any) -> list[str]:
-    """Names of the expected vector indexes present on the real server."""
+def _show_indexes_rows(graph_driver: Any, yield_clause: str, extra_filters: str = "") -> list[Any]:
+    """Records from ``SHOW INDEXES`` restricted to the expected index names.
+
+    Single place the expected-name filter lives, so every assertion in this
+    module observes the same query shape. Callers project whatever they need
+    (``name`` or ``name, type, options``) and read records by key.
+    """
     with graph_driver.session(database="neo4j") as session:
         result = session.run(
-            "SHOW INDEXES YIELD name " "WHERE name IN $expected " "RETURN name",
+            f"SHOW INDEXES YIELD {yield_clause} WHERE name IN $expected {extra_filters} "
+            f"RETURN {yield_clause}",
             expected=_EXPECTED_INDEX_NAMES,
         )
-        return sorted(record["name"] for record in result)
+        return list(result)
+
+
+def _index_names_on_server(graph_driver: Any) -> list[str]:
+    """Names of the expected vector indexes present on the real server."""
+    records = _show_indexes_rows(graph_driver, "name")
+    return sorted(record["name"] for record in records)
 
 
 def _index_similarity_functions(graph_driver: Any) -> dict[str, str]:
@@ -62,20 +74,16 @@ def _index_similarity_functions(graph_driver: Any) -> dict[str, str]:
     Uses SHOW INDEXES to inspect the actual index options. Neo4j 5.x nests
     the similarity function under ``options.indexConfig.vector.similarity_function``.
     """
-    with graph_driver.session(database="neo4j") as session:
-        result = session.run(
-            "SHOW INDEXES YIELD name, type, options "
-            "WHERE name IN $expected AND type = 'VECTOR' "
-            "RETURN name, options",
-            expected=_EXPECTED_INDEX_NAMES,
-        )
-        sims = {}
-        for record in result:
-            options = record["options"] or {}
-            index_config = options.get("indexConfig", {})
-            sim = index_config.get("vector.similarity_function", "")
-            sims[record["name"]] = sim
-        return sims
+    records = _show_indexes_rows(
+        graph_driver, "name, type, options", extra_filters="AND type = 'VECTOR'"
+    )
+    sims = {}
+    for record in records:
+        options = record["options"] or {}
+        index_config = options.get("indexConfig", {})
+        sim = index_config.get("vector.similarity_function", "")
+        sims[record["name"]] = sim
+    return sims
 
 
 class TestDriverSingleton:
@@ -106,7 +114,7 @@ class TestDriverSingleton:
 
 class TestVectorIndexManagement:
     def test_ensure_all_indexes_creates_indexes_on_real_server(
-        self, graph_driver: Any, ensure_indexes_on_server: Any
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
         """ensure_all_indexes creates chunk_index and schema-declared indexes.
 
@@ -115,15 +123,15 @@ class TestVectorIndexManagement:
         contract test pins actual behavior instead of mirroring production
         code (a naming bug must fail the test).
         """
-        ensure_indexes_on_server(graph_driver)
+        _ = ensure_indexes_on_server_graph  # precondition ran via fixture
 
         assert _index_names_on_server(graph_driver) == sorted(_EXPECTED_INDEX_NAMES)
 
     def test_ensure_all_indexes_uses_cosine_similarity(
-        self, graph_driver: Any, ensure_indexes_on_server: Any
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
         """Every vector index uses cosine similarity (verified via SHOW INDEXES)."""
-        ensure_indexes_on_server(graph_driver)
+        _ = ensure_indexes_on_server_graph  # precondition ran via fixture
 
         similarities = _index_similarity_functions(graph_driver)
         for name in _EXPECTED_INDEX_NAMES:
@@ -134,11 +142,11 @@ class TestVectorIndexManagement:
             ), f"index '{name}' uses '{similarities[name]}' instead of cosine"
 
     def test_ensure_all_indexes_is_idempotent(
-        self, graph_driver: Any, ensure_indexes_on_server: Any
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
         """A second run does not fail and does not duplicate indexes."""
-        ensure_indexes_on_server(graph_driver)
-        ensure_indexes_on_server(graph_driver)
+        _ = ensure_indexes_on_server_graph  # first run (via fixture)
+        driver_module.ensure_all_indexes(graph_driver)  # explicit second run
 
         assert _index_names_on_server(graph_driver) == sorted(_EXPECTED_INDEX_NAMES)
 
@@ -189,11 +197,11 @@ class TestGeneratedQueryAgainstSeededGraph:
         assert seed_write_shape["orphan_name"] not in connection_names
 
     def test_generated_query_runs_through_real_retriever_construction(
-        self, graph_driver: Any, ensure_indexes_on_server: Any
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
         """VectorCypherRetriever accepts the generated tail against the real
         server (construction validates the index and query shape)."""
-        ensure_indexes_on_server(graph_driver)
+        _ = ensure_indexes_on_server_graph  # precondition ran via fixture
         retriever = VectorCypherRetriever(
             driver=graph_driver,
             index_name="chunk_index",

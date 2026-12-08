@@ -6,17 +6,40 @@ Covers:
 - Vector index creation uses mocked Neo4j driver (no real DB needed)
 """
 
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from neo4j.exceptions import AuthError, Neo4jError, ServiceUnavailable
+from simple_rag import schema_loader
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph import driver
 
 
 def _schema(schema_id: str, node_types: list[str], indexes: list[str]) -> dict:
-    """Build a minimal schema dict matching list_schemas output shape."""
+    """Build a minimal schema dict: the subset of list_schemas output the
+    driver reads (id is descriptive; ensure_all_indexes only consults
+    ``indexes``)."""
     return {"id": schema_id, "node_types": node_types, "indexes": indexes}
+
+
+@dataclass(frozen=True)
+class IndexesMocks:
+    """Named bundle of everything a driver test needs around the mocks.
+
+    Attributes:
+        driver: The mocked Neo4j driver handed to ensure_all_indexes().
+        schemas: The schema list list_schemas() returns.
+        list_schemas_patch: Context manager patching driver.list_schemas.
+        create_index_patch: Context manager patching driver.create_vector_index.
+    """
+
+    driver: MagicMock
+    schemas: list[dict]
+    list_schemas_patch: Any
+    create_index_patch: Any
 
 
 @pytest.fixture
@@ -24,16 +47,16 @@ def indexes_mocks():
     """Shared (mock driver, patch list_schemas, patch create_vector_index) factory.
 
     The factory takes ``schemas`` and optional ``existing_index_names`` and
-    returns ``(mock_driver, list_schemas_patch, create_index_patch)``. The
-    mock driver's session answers SHOW INDEXES per index name: names in
-    ``existing_index_names`` report as present, everything else as absent.
-    Tests only assert on list_schemas / create_vector_index.
+    returns an ``IndexesMocks`` bundle. The mock driver's session answers
+    SHOW INDEXES per index name: names in ``existing_index_names`` report as
+    present, everything else as absent. Tests only assert on list_schemas /
+    create_vector_index.
     """
 
     def _make(
         schemas: list[dict],
         existing_index_names: list[str] | None = None,
-    ):
+    ) -> IndexesMocks:
         existing = set(existing_index_names or [])
         mock_session = MagicMock()
         mock_session.run.side_effect = lambda _query, **kwargs: (
@@ -42,15 +65,16 @@ def indexes_mocks():
         mock_driver = MagicMock()
         # Explicit context-manager mock: .session(...) returns one shared
         # session mock per call, and tests can reach it via
-        # _session_of(mock_driver).
+        # _session_of(mocks.driver).
         mock_session_cm = MagicMock()
         mock_session_cm.__enter__ = MagicMock(return_value=mock_session)
         mock_session_cm.__exit__ = MagicMock(return_value=None)
         mock_driver.session.return_value = mock_session_cm
-        return (
-            mock_driver,
-            patch.object(driver, "list_schemas", return_value=schemas),
-            patch.object(driver, "create_vector_index"),
+        return IndexesMocks(
+            driver=mock_driver,
+            schemas=schemas,
+            list_schemas_patch=patch.object(driver, "list_schemas", return_value=schemas),
+            create_index_patch=patch.object(driver, "create_vector_index"),
         )
 
     return _make
@@ -156,14 +180,14 @@ class TestGetDriver:
 class TestEnsureAllIndexes:
     def test_ensure_all_indexes_creates_chunk_and_schema_indexes(self, indexes_mocks) -> None:
         """Creates chunk_index plus one index per unique schema-declared label."""
-        mock_driver, list_schemas_patch, create_index_patch = indexes_mocks(
+        mocks = indexes_mocks(
             [
                 _schema("schema1", ["System", "Component"], ["System", "Component"]),
                 _schema("schema2", ["Paper"], ["Paper"]),
             ]
         )
-        with list_schemas_patch, create_index_patch as MockCreateIndex:
-            driver.ensure_all_indexes(mock_driver)
+        with mocks.list_schemas_patch, mocks.create_index_patch as MockCreateIndex:
+            driver.ensure_all_indexes(mocks.driver)
 
             # chunk_index + 3 schema indexes (System, Component, Paper)
             assert MockCreateIndex.call_count == 4
@@ -188,15 +212,15 @@ class TestEnsureAllIndexes:
 
     def test_ensure_all_indexes_deduplicates_labels(self, indexes_mocks) -> None:
         """Same label in multiple schemas creates only one index."""
-        mock_driver, list_schemas_patch, create_index_patch = indexes_mocks(
+        mocks = indexes_mocks(
             [
                 # Two schemas both declare "System"
                 _schema("schema1", ["System"], ["System"]),
                 _schema("schema2", ["System"], ["System"]),
             ]
         )
-        with list_schemas_patch, create_index_patch as MockCreateIndex:
-            driver.ensure_all_indexes(mock_driver)
+        with mocks.list_schemas_patch, mocks.create_index_patch as MockCreateIndex:
+            driver.ensure_all_indexes(mocks.driver)
 
             # chunk_index + one system_index (deduplicated)
             assert MockCreateIndex.call_count == 2
@@ -217,23 +241,21 @@ class TestEnsureAllIndexes:
         def record_creation(_driver, index_name, **_kwargs):
             created.add(index_name)
 
-        mock_driver, list_schemas_patch, _ = indexes_mocks(
-            [_schema("schema1", ["System"], ["System"])]
-        )
+        mocks = indexes_mocks([_schema("schema1", ["System"], ["System"])])
         # SHOW INDEXES must consult `created` dynamically so the second run
         # observes what the first run created (a static fixture can't).
-        _session_of(mock_driver).run.side_effect = lambda _query, **kwargs: (
+        _session_of(mocks.driver).run.side_effect = lambda _query, **kwargs: (
             [MagicMock()] if kwargs["index_name"] in created else []
         )
 
         with (
-            list_schemas_patch,
+            mocks.list_schemas_patch,
             patch.object(driver, "create_vector_index", side_effect=record_creation),
         ):
-            driver.ensure_all_indexes(mock_driver)
+            driver.ensure_all_indexes(mocks.driver)
             first_run = set(created)
 
-            driver.ensure_all_indexes(mock_driver)
+            driver.ensure_all_indexes(mocks.driver)
 
         assert first_run == {"chunk_index", "system_index"}
         # Second run created nothing new: exactly one call per index overall.
@@ -241,12 +263,12 @@ class TestEnsureAllIndexes:
 
     def test_ensure_all_indexes_skips_existing_indexes(self, indexes_mocks) -> None:
         """If indexes already exist, create_vector_index is not called."""
-        mock_driver, list_schemas_patch, create_index_patch = indexes_mocks(
+        mocks = indexes_mocks(
             [_schema("schema1", ["System"], ["System"])],
             existing_index_names=["chunk_index", "system_index"],
         )
-        with list_schemas_patch, create_index_patch as MockCreateIndex:
-            driver.ensure_all_indexes(mock_driver)
+        with mocks.list_schemas_patch, mocks.create_index_patch as MockCreateIndex:
+            driver.ensure_all_indexes(mocks.driver)
 
             MockCreateIndex.assert_not_called()
 
@@ -257,15 +279,13 @@ class TestEnsureAllIndexes:
         the test pins the granular catch, not a generic Exception stand-in.
         The failure surfaces when the SHOW INDEXES query runs.
         """
-        mock_driver, list_schemas_patch, create_index_patch = indexes_mocks(
-            [_schema("schema1", ["System"], ["System"])]
-        )
-        _session_of(mock_driver).run.side_effect = ServiceUnavailable("connection refused")
+        mocks = indexes_mocks([_schema("schema1", ["System"], ["System"])])
+        _session_of(mocks.driver).run.side_effect = ServiceUnavailable("connection refused")
 
-        with list_schemas_patch, create_index_patch as MockCreateIndex:
+        with mocks.list_schemas_patch, mocks.create_index_patch as MockCreateIndex:
             # Should not raise — logs warning instead
             with caplog.at_level("WARNING"):
-                driver.ensure_all_indexes(mock_driver)
+                driver.ensure_all_indexes(mocks.driver)
 
             assert "Failed to ensure vector indexes" in caplog.text
             # Failed before creating any index
@@ -277,14 +297,12 @@ class TestEnsureAllIndexes:
         AuthError must propagate loudly: a server booted with zero indexes
         would fail later at query time, hiding the misconfiguration.
         """
-        mock_driver, list_schemas_patch, create_index_patch = indexes_mocks(
-            [_schema("schema1", ["System"], ["System"])]
-        )
-        _session_of(mock_driver).run.side_effect = AuthError("bad credentials")
+        mocks = indexes_mocks([_schema("schema1", ["System"], ["System"])])
+        _session_of(mocks.driver).run.side_effect = AuthError("bad credentials")
 
-        with list_schemas_patch, create_index_patch as MockCreateIndex:
+        with mocks.list_schemas_patch, mocks.create_index_patch as MockCreateIndex:
             with pytest.raises(AuthError):
-                driver.ensure_all_indexes(mock_driver)
+                driver.ensure_all_indexes(mocks.driver)
 
             MockCreateIndex.assert_not_called()
 
@@ -295,28 +313,24 @@ class TestEnsureAllIndexes:
         A Cypher-level failure from the server (Neo4jError) is not a
         connectivity problem and must break startup rather than hide.
         """
-        mock_driver, list_schemas_patch, create_index_patch = indexes_mocks(
-            [_schema("schema1", ["System"], ["System"])]
-        )
+        mocks = indexes_mocks([_schema("schema1", ["System"], ["System"])])
         # Cypher-level failure from the server: run() raises Neo4jError.
-        _session_of(mock_driver).run.side_effect = Neo4jError("boom")
+        _session_of(mocks.driver).run.side_effect = Neo4jError("boom")
 
-        with list_schemas_patch, create_index_patch as MockCreateIndex:
+        with mocks.list_schemas_patch, mocks.create_index_patch as MockCreateIndex:
             with pytest.raises(Neo4jError):
-                driver.ensure_all_indexes(mock_driver)
+                driver.ensure_all_indexes(mocks.driver)
 
             MockCreateIndex.assert_not_called()
 
     def test_ensure_all_indexes_uses_provider_config_dimensions(self, indexes_mocks) -> None:
         """Uses embedding_dimension from ProviderConfig."""
-        mock_driver, list_schemas_patch, create_index_patch = indexes_mocks(
-            [_schema("schema1", ["System"], ["System"])]
-        )
+        mocks = indexes_mocks([_schema("schema1", ["System"], ["System"])])
         with (
             patch.object(driver, "Neo4jConfig") as MockNeo4jConfig,
             patch.object(driver, "ProviderConfig") as MockProviderConfig,
-            list_schemas_patch,
-            create_index_patch as MockCreateIndex,
+            mocks.list_schemas_patch,
+            mocks.create_index_patch as MockCreateIndex,
         ):
             mock_neo4j = MagicMock(spec=Neo4jConfig)
             mock_neo4j.database = "test"
@@ -326,7 +340,7 @@ class TestEnsureAllIndexes:
             mock_provider.embedding_dimension = 2048
             MockProviderConfig.from_env.return_value = mock_provider
 
-            driver.ensure_all_indexes(mock_driver)
+            driver.ensure_all_indexes(mocks.driver)
 
             # Called twice (chunk_index + system_index), both with 2048
             assert MockCreateIndex.call_count == 2
@@ -335,9 +349,9 @@ class TestEnsureAllIndexes:
 
     def test_ensure_all_indexes_always_creates_chunk_index(self, indexes_mocks) -> None:
         """chunk_index is created even when no schemas declare any indexes."""
-        mock_driver, list_schemas_patch, create_index_patch = indexes_mocks([])
-        with list_schemas_patch, create_index_patch as MockCreateIndex:
-            driver.ensure_all_indexes(mock_driver)
+        mocks = indexes_mocks([])
+        with mocks.list_schemas_patch, mocks.create_index_patch as MockCreateIndex:
+            driver.ensure_all_indexes(mocks.driver)
 
             # Only chunk_index is created
             assert MockCreateIndex.call_count == 1
@@ -361,3 +375,62 @@ class TestEnsureAllIndexes:
 
             # Fails before touching Neo4j
             MockCreateIndex.assert_not_called()
+
+    def test_ensure_all_indexes_reads_real_schemas_from_directory(self, tmp_path: Path) -> None:
+        """ensure_all_indexes() reads real schema YAML from a temporary directory.
+
+        The spec names this seam explicitly: behavior tests against a mocked
+        Neo4j driver and a temporary schemas directory, so the loader path
+        (yaml.safe_load → required-keys check → indexes validation) is
+        exercised together with ensure_all_indexes.
+        """
+        # The real loader (YAML parse, required-keys check, indexes
+        # validation) reads the temp directory: ensure_all_indexes() resolves
+        # schemas through indexed_labels_from_schemas() -> list_schemas(), so
+        # the seam is the loader's default-directory constant (read at call
+        # time), patched to the temporary directory. No production code is
+        # modified — the spec's temporary-schemas-dir seam, exercised
+        # end-to-end through the real loader.
+        schemas_dir = tmp_path / "schemas"
+        schemas_dir.mkdir()
+        (schemas_dir / "alpha.yaml").write_text(
+            "description: Alpha domain\n"
+            "node_types:\n"
+            "  - Alpha\n"
+            "relationship_types:\n"
+            "  - RELATES_TO\n"
+            "patterns: {}\n"
+            "indexes:\n"
+            "  - Alpha\n"
+        )
+        (schemas_dir / "beta.yaml").write_text(
+            "description: Beta domain\n"
+            "node_types:\n"
+            "  - Alpha\n"
+            "  - Beta\n"
+            "relationship_types:\n"
+            "  - RELATES_TO\n"
+            "patterns: {}\n"
+            "indexes:\n"
+            "  - Alpha\n"
+            "  - Beta\n"
+        )
+
+        mock_driver = MagicMock()
+        mock_session = MagicMock()
+        mock_session.run.return_value = []  # SHOW INDEXES: nothing exists yet
+        mock_session_cm = MagicMock()
+        mock_session_cm.__enter__ = MagicMock(return_value=mock_session)
+        mock_session_cm.__exit__ = MagicMock(return_value=None)
+        mock_driver.session.return_value = mock_session_cm
+
+        with (
+            patch.object(schema_loader, "_DEFAULT_SCHEMAS_DIR", schemas_dir),
+            patch.object(driver, "create_vector_index") as MockCreateIndex,
+        ):
+            driver.ensure_all_indexes(mock_driver)
+
+        # chunk_index + alpha_index + beta_index; "Alpha" is declared by both
+        # schemas and must deduplicate to a single index.
+        created_names = [call.args[1] for call in MockCreateIndex.call_args_list]
+        assert created_names == ["chunk_index", "alpha_index", "beta_index"]

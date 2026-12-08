@@ -44,11 +44,12 @@ def _get_driver() -> GraphDatabase.Driver:
 
 
 def _index_name_for_label(label: str) -> str:
-    """Vector index name for a Node Type label: lowercase snake_case + '_index'.
+    """Vector index name for a Node Type label: lowercase + '_index'.
 
-    Example: ``'System'`` -> ``'system_index'``.
+    Example: ``'System'`` -> ``'system_index'``. Node Type labels are plain
+    identifiers in schemas, so lowercasing is all the normalization needed.
     """
-    return f"{label.lower().replace(' ', '_').replace('-', '_')}_index"
+    return f"{label.lower()}_index"
 
 
 def indexed_labels_from_schemas() -> set[str]:

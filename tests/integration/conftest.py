@@ -14,7 +14,7 @@ empty graph and tests are deterministic and order-independent.
 """
 
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -310,24 +310,12 @@ def _pin_ollama_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
-def ensure_indexes_on_server() -> Callable[[Any], None]:
-    """Shared startup-index precondition for tests that touch the DB directly.
+def ensure_indexes_on_server_graph(graph_driver: Any) -> None:
+    """Run the startup-index precondition against the container, once.
 
-    Production ensures indexes once at MCP server startup; tests that call
-    the tools or the retriever directly set up the same precondition
-    explicitly through this fixture. It returns a callable taking a driver
-    (idempotent — no-ops when the indexes already exist).
+    Production ensures indexes once at MCP server startup; tests that reach
+    the container directly (via the env-redirected config, tools, or an
+    explicit driver) set up the same precondition explicitly through this
+    fixture. Idempotent — no-ops when the indexes already exist.
     """
-    return driver_module.ensure_all_indexes
-
-
-@pytest.fixture
-def ensure_indexes_on_server_graph(
-    ensure_indexes_on_server: Callable[[Any], None], graph_driver: Any
-) -> None:
-    """Run the startup-index precondition against the redirected container.
-
-    For tests that call production code reaching the container through the
-    env-redirected config (tools, pipeline) instead of an explicit driver.
-    """
-    ensure_indexes_on_server(graph_driver)
+    driver_module.ensure_all_indexes(graph_driver)
