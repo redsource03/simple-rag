@@ -191,3 +191,5 @@ out/
 # Profiling
 gprof2dot.*
 profiling/
+docs/research/
+docs/specs/

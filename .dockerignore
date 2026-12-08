@@ -31,6 +31,8 @@ htmlcov/
 
 # Documentation
 docs/_build/
+docs/research/
+docs/specs/
 
 # Logs
 logs/

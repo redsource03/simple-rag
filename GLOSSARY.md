@@ -18,6 +18,17 @@ This glossary captures the domain terminology for simple-rag.
 
 - **Chunk:** A segment of a document split during ingestion. Chunks are the unit stored in the vector store and retrieved during a query.
 
+## Graph Vocabulary
+
+- **Concept:** The hub entity type of the default schema: a subject, idea, or theme discussed in documents. Shared with the research-paper schema, so its vector index is shared across both.
+- **Person:** A generic entity class: an individual named in documents.
+- **Organization:** A generic entity class: a company, group, or institution named in documents.
+- **Event:** A generic entity class: something that happens at a time and place (launches, releases, incidents, meetings).
+- **IS_A:** A typed relationship expressing classification: the source entity is a kind of the target entity.
+- **PART_OF:** A typed relationship expressing composition: the source entity is a component or member of the target entity.
+- **MENTIONS_TOPIC:** A typed relationship linking an entity class (Person, Organization, Event) to the Concept it is discussed alongside.
+- **RELATES_TO:** A constrained fallback relationship: an association within the same domain that no typed pattern captures. Allowed only between two Concepts, or between an Event and a Concept. Forbidden on Person and Organization endpoints.
+
 ## Index
 
 - **Index:** The structured organization of document chunks in the vector store, typically with metadata (source file, chunk index, etc.).

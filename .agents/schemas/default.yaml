@@ -1,14 +1,30 @@
-# Schema: Default (placeholder)
+# Schema: Default
 # Use for: any document without a specific schema — generic concepts and relations.
-# Minimal generic placeholder; a future spec will define the real default schema.
+# Generic typed vocabulary around the shared Concept hub. See ADR 0004.
 node_types:
   - Concept
+  - Person
+  - Organization
+  - Event
 indexes:
   - Concept
 relationship_types:
-  - RELATED_TO
+  - IS_A
+  - PART_OF
+  - MENTIONS_TOPIC
+  - RELATES_TO
 patterns:
-  - [Concept, RELATED_TO, Concept]
+  - [Concept, IS_A, Concept]
+  - [Concept, PART_OF, Concept]
+  - [Person, MENTIONS_TOPIC, Concept]
+  - [Organization, MENTIONS_TOPIC, Concept]
+  - [Event, MENTIONS_TOPIC, Concept]
+  - [Concept, RELATES_TO, Concept]
+  - [Event, RELATES_TO, Concept]
 description: >
-  Minimal generic placeholder schema for documents with no specific domain.
-  Every extracted entity is typed as a Concept and connected via RELATED_TO.
+  Generic fallback schema for documents with no specific domain. Concept is
+  the hub entity type (subject, idea, or theme), shared with the research-paper
+  schema so its vector index is shared across both. Person, Organization, and
+  Event are generic entity classes; RELATES_TO is a constrained fallback for
+  same-domain associations, allowed only between Concepts and between Events
+  and Concepts. See ADR 0004.
