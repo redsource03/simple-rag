@@ -31,13 +31,11 @@ class IndexesMocks:
 
     Attributes:
         driver: The mocked Neo4j driver handed to ensure_all_indexes().
-        schemas: The schema list list_schemas() returns.
         list_schemas_patch: Context manager patching driver.list_schemas.
         create_index_patch: Context manager patching driver.create_vector_index.
     """
 
     driver: MagicMock
-    schemas: list[dict]
     list_schemas_patch: Any
     create_index_patch: Any
 
@@ -72,12 +70,36 @@ def indexes_mocks():
         mock_driver.session.return_value = mock_session_cm
         return IndexesMocks(
             driver=mock_driver,
-            schemas=schemas,
             list_schemas_patch=patch.object(driver, "list_schemas", return_value=schemas),
             create_index_patch=patch.object(driver, "create_vector_index"),
         )
 
     return _make
+
+
+@pytest.fixture(autouse=True)
+def _stub_env_and_schemas(indexes_mocks):
+    """Keep tests off real environment and repo state.
+
+    Stubs Neo4jConfig/ProviderConfig so no test reads the real .env, and
+    points the loader's default schemas directory at an empty temp
+    directory so the unit suite never depends on the repo's real schemas.
+    Tests that need schemas either request ``indexes_mocks`` (and patch
+    list_schemas via the bundle) or patch the directory themselves.
+    """
+    with (
+        patch.object(driver, "Neo4jConfig") as mock_neo4j_config_cls,
+        patch.object(driver, "ProviderConfig") as mock_provider_config_cls,
+        patch.object(schema_loader, "_DEFAULT_SCHEMAS_DIR", Path("/nonexistent-empty")),
+    ):
+        mock_neo4j = MagicMock(spec=Neo4jConfig)
+        mock_neo4j.database = "test"
+        mock_neo4j_config_cls.from_env.return_value = mock_neo4j
+
+        mock_provider = MagicMock()
+        mock_provider.embedding_dimension = 1536
+        mock_provider_config_cls.from_env.return_value = mock_provider
+        yield
 
 
 def _session_of(mock_driver) -> MagicMock:
@@ -178,6 +200,16 @@ class TestGetDriver:
 
 
 class TestEnsureAllIndexes:
+    def test_index_name_for_label_is_snake_case(self) -> None:
+        """Multi-word labels convert CamelCase/spaces to real snake_case.
+
+        ADR-0003 requires lowercase snake_case '{label}_index': 'ProjectPlan'
+        must yield 'project_plan_index', not 'projectplan_index'.
+        """
+        assert driver._index_name_for_label("System") == "system_index"
+        assert driver._index_name_for_label("ProjectPlan") == "project_plan_index"
+        assert driver._index_name_for_label("Research Paper") == "research_paper_index"
+
     def test_ensure_all_indexes_creates_chunk_and_schema_indexes(self, indexes_mocks) -> None:
         """Creates chunk_index plus one index per unique schema-declared label."""
         mocks = indexes_mocks(
@@ -291,19 +323,23 @@ class TestEnsureAllIndexes:
             # Failed before creating any index
             MockCreateIndex.assert_not_called()
 
-    def test_ensure_all_indexes_propagates_auth_error(self, indexes_mocks) -> None:
-        """Bad credentials are a configuration mistake, not an outage.
+    def test_ensure_all_indexes_warns_on_auth_error(self, indexes_mocks, caplog) -> None:
+        """Bad credentials warn instead of crashing startup.
 
-        AuthError must propagate loudly: a server booted with zero indexes
-        would fail later at query time, hiding the misconfiguration.
+        Per User Story 7 and ADR-0003, auth failures are treated like
+        connectivity failures: deployment configuration problems that must
+        not take down the MCP surface. The loud warning makes them visible.
         """
         mocks = indexes_mocks([_schema("schema1", ["System"], ["System"])])
         _session_of(mocks.driver).run.side_effect = AuthError("bad credentials")
 
         with mocks.list_schemas_patch, mocks.create_index_patch as MockCreateIndex:
-            with pytest.raises(AuthError):
+            with caplog.at_level("WARNING"):
+                # Should not raise — logs warning instead
                 driver.ensure_all_indexes(mocks.driver)
 
+            assert "Failed to ensure vector indexes" in caplog.text
+            # Failed before creating any index
             MockCreateIndex.assert_not_called()
 
     def test_ensure_all_indexes_propagates_non_connectivity_errors(self, indexes_mocks) -> None:
@@ -376,7 +412,9 @@ class TestEnsureAllIndexes:
             # Fails before touching Neo4j
             MockCreateIndex.assert_not_called()
 
-    def test_ensure_all_indexes_reads_real_schemas_from_directory(self, tmp_path: Path) -> None:
+    def test_ensure_all_indexes_reads_real_schemas_from_directory(
+        self, indexes_mocks, tmp_path: Path
+    ) -> None:
         """ensure_all_indexes() reads real schema YAML from a temporary directory.
 
         The spec names this seam explicitly: behavior tests against a mocked
@@ -390,7 +428,9 @@ class TestEnsureAllIndexes:
         # the seam is the loader's default-directory constant (read at call
         # time), patched to the temporary directory. No production code is
         # modified — the spec's temporary-schemas-dir seam, exercised
-        # end-to-end through the real loader.
+        # end-to-end through the real loader. The autouse fixtures supply the
+        # mock driver and create_vector_index patch; only list_schemas stays
+        # real here (that is what this test exercises).
         schemas_dir = tmp_path / "schemas"
         schemas_dir.mkdir()
         (schemas_dir / "alpha.yaml").write_text(
@@ -416,19 +456,11 @@ class TestEnsureAllIndexes:
             "  - Beta\n"
         )
 
-        mock_driver = MagicMock()
-        mock_session = MagicMock()
-        mock_session.run.return_value = []  # SHOW INDEXES: nothing exists yet
-        mock_session_cm = MagicMock()
-        mock_session_cm.__enter__ = MagicMock(return_value=mock_session)
-        mock_session_cm.__exit__ = MagicMock(return_value=None)
-        mock_driver.session.return_value = mock_session_cm
-
         with (
             patch.object(schema_loader, "_DEFAULT_SCHEMAS_DIR", schemas_dir),
             patch.object(driver, "create_vector_index") as MockCreateIndex,
         ):
-            driver.ensure_all_indexes(mock_driver)
+            driver.ensure_all_indexes(MagicMock())
 
         # chunk_index + alpha_index + beta_index; "Alpha" is declared by both
         # schemas and must deduplicate to a single index.

@@ -46,16 +46,21 @@ _EXPECTED_INDEX_NAMES = [
 ]
 
 
-def _show_indexes_rows(graph_driver: Any, yield_clause: str, extra_filters: str = "") -> list[Any]:
+def _show_indexes_rows(
+    graph_driver: Any, yield_clause: str, vector_only: bool = False
+) -> list[Any]:
     """Records from ``SHOW INDEXES`` restricted to the expected index names.
 
     Single place the expected-name filter lives, so every assertion in this
     module observes the same query shape. Callers project whatever they need
-    (``name`` or ``name, type, options``) and read records by key.
+    (``name`` or ``name, type, options``) and read records by key. With
+    ``vector_only``, only VECTOR-type indexes are returned (for the
+    similarity-function check).
     """
+    type_filter = "AND type = 'VECTOR'" if vector_only else ""
     with graph_driver.session(database="neo4j") as session:
         result = session.run(
-            f"SHOW INDEXES YIELD {yield_clause} WHERE name IN $expected {extra_filters} "
+            f"SHOW INDEXES YIELD {yield_clause} WHERE name IN $expected {type_filter} "
             f"RETURN {yield_clause}",
             expected=_EXPECTED_INDEX_NAMES,
         )
@@ -74,9 +79,7 @@ def _index_similarity_functions(graph_driver: Any) -> dict[str, str]:
     Uses SHOW INDEXES to inspect the actual index options. Neo4j 5.x nests
     the similarity function under ``options.indexConfig.vector.similarity_function``.
     """
-    records = _show_indexes_rows(
-        graph_driver, "name, type, options", extra_filters="AND type = 'VECTOR'"
-    )
+    records = _show_indexes_rows(graph_driver, "name, type, options", vector_only=True)
     sims = {}
     for record in records:
         options = record["options"] or {}
@@ -121,18 +124,15 @@ class TestVectorIndexManagement:
         Existence is verified via SHOW INDEXES on the real database — real
         behavior, not mocks. The expected name list is hard-coded so the
         contract test pins actual behavior instead of mirroring production
-        code (a naming bug must fail the test).
+        code (a naming bug must fail the test). The indexes already exist:
+        the ensure_indexes_on_server_graph fixture ran them at setup.
         """
-        _ = ensure_indexes_on_server_graph  # precondition ran via fixture
-
         assert _index_names_on_server(graph_driver) == sorted(_EXPECTED_INDEX_NAMES)
 
     def test_ensure_all_indexes_uses_cosine_similarity(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
         """Every vector index uses cosine similarity (verified via SHOW INDEXES)."""
-        _ = ensure_indexes_on_server_graph  # precondition ran via fixture
-
         similarities = _index_similarity_functions(graph_driver)
         for name in _EXPECTED_INDEX_NAMES:
             assert name in similarities, f"index '{name}' not found on server"
@@ -144,8 +144,11 @@ class TestVectorIndexManagement:
     def test_ensure_all_indexes_is_idempotent(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
-        """A second run does not fail and does not duplicate indexes."""
-        _ = ensure_indexes_on_server_graph  # first run (via fixture)
+        """A second run does not fail and does not duplicate indexes.
+
+        The fixture ran the first pass at setup; this test runs it again
+        explicitly and asserts nothing changed.
+        """
         driver_module.ensure_all_indexes(graph_driver)  # explicit second run
 
         assert _index_names_on_server(graph_driver) == sorted(_EXPECTED_INDEX_NAMES)
@@ -200,8 +203,9 @@ class TestGeneratedQueryAgainstSeededGraph:
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
         """VectorCypherRetriever accepts the generated tail against the real
-        server (construction validates the index and query shape)."""
-        _ = ensure_indexes_on_server_graph  # precondition ran via fixture
+        server (construction validates the index and query shape). The
+        chunk_index already exists via the ensure_indexes_on_server_graph
+        fixture."""
         retriever = VectorCypherRetriever(
             driver=graph_driver,
             index_name="chunk_index",

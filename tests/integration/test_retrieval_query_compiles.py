@@ -59,8 +59,8 @@ class TestRetrievalQueryCompilesOnRealServer:
         ensure_indexes_on_server_graph: None,
     ) -> None:
         """VectorCypherRetriever accepts the generated tail (construction is
-        where an invalid retrieval_query would raise)."""
-        _ = ensure_indexes_on_server_graph  # precondition ran via fixture
+        where an invalid retrieval_query would raise). The chunk_index already
+        exists via the ensure_indexes_on_server_graph fixture."""
         retriever = VectorCypherRetriever(
             driver=graph_driver,
             index_name="chunk_index",

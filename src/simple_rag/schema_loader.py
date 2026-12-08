@@ -35,12 +35,14 @@ def load_schema(
     Returns:
         A dict with keys ``node_types``, ``relationship_types``, ``patterns``,
         ``description``, ``indexes``, and ``id``, or ``None`` if the schema
-        file is not found or contains invalid YAML / missing required keys.
+        file is not found.
 
     Raises:
-        ValueError: If the schema is found but its ``indexes`` key is missing,
-            is not a list, or contains an entry not among the schema's
-            ``node_types``.
+        ValueError: If the schema is found but malformed: unparseable YAML,
+            missing required keys, or a missing/invalid ``indexes`` key
+            (not a list, or containing an entry outside ``node_types``).
+            Malformed files fail loudly instead of silently yielding no
+            schema — a skip would produce an unindexed domain.
     """
     if not isinstance(datasource_id, str) or not datasource_id:
         return None
@@ -54,14 +56,17 @@ def load_schema(
     try:
         with schema_path.open("r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
-    except (yaml.YAMLError, OSError):
-        return None
+    except (yaml.YAMLError, OSError) as exc:
+        raise ValueError(f"Schema '{datasource_id}' has unparseable YAML: {exc}") from exc
 
     if not isinstance(data, dict):
-        return None
+        raise ValueError(f"Schema '{datasource_id}' is not a YAML mapping.")
 
-    if not _REQUIRED_KEYS.issubset(data.keys()):
-        return None
+    missing_keys = _REQUIRED_KEYS - data.keys()
+    if missing_keys:
+        raise ValueError(
+            f"Schema '{datasource_id}' is missing required keys: {sorted(missing_keys)}"
+        )
 
     result = dict(data)
     result["id"] = datasource_id

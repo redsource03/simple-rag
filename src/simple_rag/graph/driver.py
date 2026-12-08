@@ -6,10 +6,11 @@ Provides:
 """
 
 import logging
+import re
 from typing import Optional
 
 from neo4j import GraphDatabase
-from neo4j.exceptions import ServiceUnavailable, SessionExpired
+from neo4j.exceptions import AuthError, ServiceUnavailable, SessionExpired
 from neo4j_graphrag.indexes import create_vector_index
 
 from simple_rag.config import Neo4jConfig, ProviderConfig
@@ -44,12 +45,16 @@ def _get_driver() -> GraphDatabase.Driver:
 
 
 def _index_name_for_label(label: str) -> str:
-    """Vector index name for a Node Type label: lowercase + '_index'.
+    """Vector index name for a Node Type label: lowercase snake_case + '_index'.
 
-    Example: ``'System'`` -> ``'system_index'``. Node Type labels are plain
-    identifiers in schemas, so lowercasing is all the normalization needed.
+    Examples: ``'System'`` -> ``'system_index'``,
+    ``'ProjectPlan'`` -> ``'project_plan_index'``. Converts CamelCase to
+    snake_case, spaces to underscores, then lowercases — so a label with
+    multiple words or spaces still yields a valid Neo4j index name.
     """
-    return f"{label.lower()}_index"
+    snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", label)
+    snake = re.sub(r"[^A-Za-z0-9]+", "_", snake)
+    return f"{snake.lower().strip('_')}_index"
 
 
 def indexed_labels_from_schemas() -> set[str]:
@@ -79,10 +84,12 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
     Notes:
         - Index naming: ``{label}_index`` in lowercase snake_case.
         - Chunk index is always created because Chunk nodes exist regardless of schema.
-        - Configuration mistakes (bad/missing ``indexes``, bad credentials) propagate
-          loudly — the server would boot unindexed and fail later at query time.
-        - Connectivity failures (ServiceUnavailable, SessionExpired) are caught and
-          logged as warnings; server still boots.
+        - Configuration mistakes (bad/missing ``indexes``) propagate loudly —
+          the server would boot unindexed and fail later at query time.
+        - Connection/auth failures (ServiceUnavailable, SessionExpired,
+          AuthError) are caught and logged as warnings; server still boots
+          (User Story 7: a transient database outage must not take down the
+          MCP surface; the warning makes credential misconfiguration visible).
         - Uses ``SHOW INDEXES`` to check existence (works across Neo4j 4.x/5.x).
 
     Raises:
@@ -119,9 +126,10 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
                     logger.info("Created vector index '%s'", index_name)
                 else:
                     logger.debug("Vector index '%s' already exists", index_name)
-    except (ServiceUnavailable, SessionExpired):
-        # Pure connectivity failures are best-effort; don't block server startup.
-        # AuthError is a configuration mistake, not an outage: it (like Cypher
-        # errors and unexpected type errors) propagates loudly — granular
-        # handling per spec/ADR-0003.
+    except (ServiceUnavailable, SessionExpired, AuthError):
+        # Connection/auth failures are best-effort; don't block server startup.
+        # AuthError counts here (per User Story 7 / ADR-0003): credentials are
+        # deployment configuration like reachability, and the loud warning
+        # makes a misconfiguration visible in the startup log. Cypher-level
+        # errors (Neo4jError) still propagate loudly.
         logger.warning("Failed to ensure vector indexes", exc_info=True)
