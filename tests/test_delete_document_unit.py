@@ -20,6 +20,7 @@ import pytest
 from simple_rag.tools.delete_document import (
     _CASCADE_QUERY,
     _summarize_cascade,
+    _transaction_timeout,
     delete_document,
 )
 
@@ -66,7 +67,9 @@ class TestDeleteDocumentNotFound:
             _run_delete(document_id="missing")
 
         session = driver.session.return_value.__enter__.return_value
-        session.run.assert_called_once_with(_CASCADE_QUERY, document_id="missing")
+        session.run.assert_called_once_with(
+            _CASCADE_QUERY, document_id="missing", timeout=_transaction_timeout()
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -114,6 +117,25 @@ class TestDeleteDocumentDeleted:
         assert "doc.document_id = $document_id" in _CASCADE_QUERY
         assert "elementId(doc)" not in _CASCADE_QUERY
         assert ":Document" in _CASCADE_QUERY
+
+    def test_cascade_query_needs_no_apoc(self) -> None:
+        """The query is pure Cypher: it must not depend on the APOC plugin.
+        A deploy without APOC (or a future Neo4j without bundled plugin
+        support) would otherwise fail every delete with an opaque
+        'Unknown function' error."""
+        assert "apoc." not in _CASCADE_QUERY.lower()
+
+    def test_run_is_bounded_by_a_transaction_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The cascade session.run call passes a timeout, so a wedged
+        database cannot pin a pooled connection forever."""
+        driver = _mock_driver(record=None)
+        monkeypatch.setenv("SIMPLE_RAG_DELETE_TX_TIMEOUT", "7")
+
+        with patch("simple_rag.tools.delete_document._get_driver", return_value=driver):
+            _run_delete(document_id="doc-1")
+
+        session = driver.session.return_value.__enter__.return_value
+        assert session.run.call_args.kwargs["timeout"] == 7
 
 
 # ---------------------------------------------------------------------------

@@ -13,6 +13,8 @@ and idempotent annotations to match).
 """
 
 import logging
+import os
+import time
 from typing import Any, Optional
 
 from fastmcp import FastMCP
@@ -21,6 +23,44 @@ from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 
 logger = logging.getLogger(__name__)
+
+# The cascade's transaction timeout, in seconds. The query is one write
+# transaction whose cost scales with the document's chunk and entity count;
+# the bound keeps a pathological graph (or a wedged database) from pinning a
+# pooled connection forever. Configurable via the environment so an operator
+# can raise it for a legitimately huge document without a code change.
+_DEFAULT_TRANSACTION_TIMEOUT_SECONDS = 300.0
+
+
+def _transaction_timeout() -> float:
+    """Cascade transaction timeout in seconds (env-configurable, > 0).
+
+    A malformed or non-positive value falls back to the default with a
+    warning: a mistyped timeout must never silently disable the bound (or
+    crash the delete — the timeout is protection, not a precondition).
+    """
+    raw = os.getenv("SIMPLE_RAG_DELETE_TX_TIMEOUT", "").strip()
+    if not raw:
+        return _DEFAULT_TRANSACTION_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(
+            "invalid SIMPLE_RAG_DELETE_TX_TIMEOUT=%r; using the default of %.0f seconds",
+            raw,
+            _DEFAULT_TRANSACTION_TIMEOUT_SECONDS,
+        )
+        return _DEFAULT_TRANSACTION_TIMEOUT_SECONDS
+    if value <= 0:
+        logger.warning(
+            "SIMPLE_RAG_DELETE_TX_TIMEOUT must be positive (got %r); "
+            "using the default of %.0f seconds",
+            raw,
+            _DEFAULT_TRANSACTION_TIMEOUT_SECONDS,
+        )
+        return _DEFAULT_TRANSACTION_TIMEOUT_SECONDS
+    return value
+
 
 _mcp_server: Optional[FastMCP] = None
 
@@ -67,9 +107,11 @@ def set_mcp_server(server: FastMCP) -> None:
 # 5. Delete the collected provenance relationships, then the orphan
 #    entities, then the chunks (FOREACH per collected item — Neo4j 5's
 #    DETACH DELETE takes a single entity, not a list), then the Document.
-# Counts are best-effort snapshots taken before the deletions run. The
-# orphan count deduplicates the candidate list, so one entity fed by
-# several deleted chunks is counted once.
+# The RETURN counts are the aggregation of the collected lists: because
+# every collected element is a value that exists at collection time, each
+# count equals what its corresponding delete clause removes. The orphan
+# count uses COUNT (DISTINCT ...) so one entity fed by several deleted
+# chunks is counted once — native Cypher, so the query needs no APOC.
 _CASCADE_QUERY = """
 MATCH (doc:Document)
 WHERE doc.document_id = $document_id
@@ -89,7 +131,7 @@ FOREACH (doomedChunk IN chunks | DETACH DELETE doomedChunk)
 DETACH DELETE doc
 RETURN size(chunks) AS chunksDeleted,
        size(provenance) AS relationshipsDeleted,
-       size(apoc.coll.toSet(orphanEntities)) AS orphansDeleted
+       count(DISTINCT orphan) AS orphansDeleted
 """
 
 
@@ -100,9 +142,11 @@ async def delete_document(document_id: str) -> dict[str, Any]:
     Document node, its chunks, the chunk-to-entity relationships, and any
     entity nodes that existed only because of this document's chunks.
     Entities shared with other documents (merged by name across ingests)
-    survive untouched. All deletions run in a single transaction, so a
-    failure leaves the graph unchanged. Deleting an unknown or already-
-    deleted id is a clean ``not-found`` no-op.
+    survive untouched. All deletions run in one transaction under an
+    explicit server-enforced timeout (default 300s, override via
+    ``SIMPLE_RAG_DELETE_TX_TIMEOUT``), so a failure leaves the graph
+    unchanged and a wedged database cannot pin a pooled connection.
+    Deleting an unknown or already-deleted id is a clean ``not-found`` no-op.
 
     Args:
         document_id: The uuid4 id returned by ``add_document`` for the
@@ -134,9 +178,17 @@ async def delete_document(document_id: str) -> dict[str, Any]:
     try:
         driver = _get_driver()
         neo4j_config = Neo4jConfig.from_env()
+        started = time.monotonic()
 
+        # timeout is server-enforced (Neo4j kills the query past the limit);
+        # the transaction still rolls back on timeout, so the all-or-nothing
+        # guarantee holds.
         with driver.session(database=neo4j_config.database) as session:
-            record = session.run(_CASCADE_QUERY, document_id=document_id).single()
+            record = session.run(
+                _CASCADE_QUERY,
+                document_id=document_id,
+                timeout=_transaction_timeout(),
+            ).single()
 
         if record is None:
             logger.info(
@@ -152,11 +204,12 @@ async def delete_document(document_id: str) -> dict[str, Any]:
         summary = _summarize_cascade(record)
         logger.info(
             "delete_document deleted document_id=%r (%d chunks, %d relationships, "
-            "%d orphaned entities)",
+            "%d orphaned entities) in %.3fs",
             document_id,
             summary["chunks_deleted"],
             summary["relationships_deleted"],
             summary["orphaned_entities_deleted"],
+            time.monotonic() - started,
         )
         return {
             "status": "deleted",
@@ -170,7 +223,9 @@ async def delete_document(document_id: str) -> dict[str, Any]:
 
     except Exception as exc:
         logger.exception(
-            "delete_document failed (document_id=%r); the transaction left the graph unchanged",
+            "delete_document failed after %.3fs (document_id=%r); "
+            "the transaction left the graph unchanged",
+            time.monotonic() - started,
             document_id,
         )
         return {
@@ -183,8 +238,8 @@ async def delete_document(document_id: str) -> dict[str, Any]:
 def _summarize_cascade(record: Any) -> dict[str, int]:
     """Map the cascade query's RETURN row to the response's count fields.
 
-    The counts are best-effort snapshots taken inside the same transaction
-    before the deletions run.
+    The RETURN counts aggregate the same lists the delete clauses consume,
+    so each count equals what its delete actually removed.
     """
     return {
         "chunks_deleted": int(record["chunksDeleted"] or 0),
