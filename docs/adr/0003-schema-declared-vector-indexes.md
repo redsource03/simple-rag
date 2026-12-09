@@ -47,7 +47,31 @@ Vector indexes are schema-declared and per-label:
 - Old 'entity_index' and euclidean 'chunk_index' objects may linger in existing
   databases; they are inert but occupy storage until dropped manually.
 - Schemas become structurally load-bearing: a malformed `indexes` list breaks
-  startup instead of degrading silently.
+  startup instead of degrading silently. _(Amended 2026-12-09 by issue #25 —
+  see Amendments.)_
+
+## Amendments
+
+### 2026-12-09 — Schema-authoring errors are loud at the point of use, not fatal to startup (issue #25)
+
+The Decision and Consequences above said configuration errors (including a
+malformed `indexes` list) "fail loudly" and "break startup instead of
+degrading silently". Issue #25 deliberately amends that for schema-authoring
+errors: the loader raises a dedicated `SchemaValidationError` (a `ValueError`
+subclass) with the uniform prefix `Schema '<id>' failed validation: <reason>`,
+but discovery (`list_schemas()`) catches it per file and skips the schema with
+a warning naming the id and the exact reason, continuing with the valid ones.
+
+What is unchanged: validation itself remains loud at the point of use —
+`search` and `add_document` surface the full reason in their structured error
+dicts, not-found semantics are untouched, and `ensure_all_indexes()` only ever
+sees valid schemas. What changes is that one broken schema draft YAML in
+`.agents/schemas/` can no longer take down the whole MCP surface (schema
+listing, startup index assurance) for every other domain. Rationale: the
+project's "failures loud rather than silent" criterion is about diagnosability,
+and a per-file skip with the precise reason logged is louder than a silent
+vanish or a dead server. See the issue #25 adjudication in
+`docs/feature-adjudication-2026-12-09.md` (Feature 3, "schema doctor").
 
 ## Alternatives Considered
 

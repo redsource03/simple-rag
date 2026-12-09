@@ -56,6 +56,19 @@ def _write_schema(
     return path
 
 
+def _bad_schema(
+    schemas_dir: Path,
+    name: str,
+    data: dict,
+    match: str,
+) -> None:
+    """Write *data* as schema *name* and assert load_schema raises
+    SchemaValidationError whose message matches *match*."""
+    (schemas_dir / f"{name}.yaml").write_text(yaml.dump(data, default_flow_style=False))
+    with pytest.raises(SchemaValidationError, match=match):
+        schema_loader.load_schema(name, schemas_dir=str(schemas_dir))
+
+
 def _write_test_schemas(tmpdir: str) -> str:
     """Write a minimal set of test YAML schemas into *tmpdir* and return the path."""
     schemas_dir = Path(tmpdir) / "schemas"
@@ -157,74 +170,70 @@ class TestLoadSchema:
         """A schema with empty node_types is rejected at load time."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
-        (bad_dir / "empty_nodes.yaml").write_text(
-            yaml.dump(
-                {
-                    "node_types": [],
-                    "indexes": [],
-                    "relationship_types": ["RELATES_TO"],
-                    "patterns": [],
-                    "description": "Empty node types",
-                }
-            )
+        _bad_schema(
+            bad_dir,
+            "empty_nodes",
+            {
+                "node_types": [],
+                "indexes": [],
+                "relationship_types": ["RELATES_TO"],
+                "patterns": [],
+                "description": "Empty node types",
+            },
+            match="'node_types' is required",
         )
-        with pytest.raises(SchemaValidationError, match="'node_types' is required"):
-            schema_loader.load_schema("empty_nodes", schemas_dir=str(bad_dir))
 
     def test_load_schema_empty_relationship_types(self) -> None:
         """A schema with empty relationship_types is rejected at load time."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
-        (bad_dir / "empty_rels.yaml").write_text(
-            yaml.dump(
-                {
-                    "node_types": ["X"],
-                    "indexes": ["X"],
-                    "relationship_types": [],
-                    "patterns": [["X", "RELATES_TO", "X"]],
-                    "description": "Empty relationship types",
-                }
-            )
+        _bad_schema(
+            bad_dir,
+            "empty_rels",
+            {
+                "node_types": ["X"],
+                "indexes": ["X"],
+                "relationship_types": [],
+                "patterns": [["X", "RELATES_TO", "X"]],
+                "description": "Empty relationship types",
+            },
+            match="'relationship_types' is required",
         )
-        with pytest.raises(SchemaValidationError, match="'relationship_types' is required"):
-            schema_loader.load_schema("empty_rels", schemas_dir=str(bad_dir))
 
     def test_load_schema_empty_patterns(self) -> None:
         """A schema with empty patterns is rejected at load time."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
-        (bad_dir / "empty_patterns.yaml").write_text(
-            yaml.dump(
-                {
-                    "node_types": ["X"],
-                    "indexes": ["X"],
-                    "relationship_types": ["RELATES_TO"],
-                    "patterns": [],
-                    "description": "No patterns",
-                }
-            )
+        _bad_schema(
+            bad_dir,
+            "empty_patterns",
+            {
+                "node_types": ["X"],
+                "indexes": ["X"],
+                "relationship_types": ["RELATES_TO"],
+                "patterns": [],
+                "description": "No patterns",
+            },
+            match="'patterns' is required",
         )
-        with pytest.raises(SchemaValidationError, match="'patterns' is required"):
-            schema_loader.load_schema("empty_patterns", schemas_dir=str(bad_dir))
 
     def test_load_schema_pattern_not_three_element_list(self) -> None:
         """A pattern that is not a three-element list of strings is rejected
         with a structural message."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
-        (bad_dir / "short_pattern.yaml").write_text(
-            yaml.dump(
-                {
-                    "node_types": ["X", "Y"],
-                    "indexes": ["X"],
-                    "relationship_types": ["RELATES_TO"],
-                    "patterns": [["X", "RELATES_TO"]],
-                    "description": "Two-element pattern",
-                }
-            )
+        _bad_schema(
+            bad_dir,
+            "short_pattern",
+            {
+                "node_types": ["X", "Y"],
+                "indexes": ["X"],
+                "relationship_types": ["RELATES_TO"],
+                "patterns": [["X", "RELATES_TO"]],
+                "description": "Two-element pattern",
+            },
+            match="three-element list of strings",
         )
-        with pytest.raises(SchemaValidationError, match="three-element list of strings"):
-            schema_loader.load_schema("short_pattern", schemas_dir=str(bad_dir))
 
     def test_load_schema_pattern_undeclared_node_type(self) -> None:
         """A pattern endpoint that is not a declared node type is rejected."""
