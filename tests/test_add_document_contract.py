@@ -165,10 +165,7 @@ class TestDocumentMetadataMergeContract:
     def test_document_metadata_is_plumbed_to_inline_text_extractor(self) -> None:
         """The SimpleKGPipeline template passes ``document_metadata`` to the
         extractor as ``document_info.metadata`` for inline text — the path
-        ``add_document`` uses (``from_file=False``, ``run_async(text=...)``).
-        """
-        import inspect
-
+        ``add_document`` uses (``from_file=False``, ``run_async(text=...)``)."""
         from neo4j_graphrag.experimental.pipeline.config.template_pipeline.simple_kg_builder import (
             SimpleKGPipelineConfig,
         )

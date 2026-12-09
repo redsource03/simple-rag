@@ -39,10 +39,10 @@ class TestToolsAreRegistered:
         server = self._server()
 
         tools = asyncio.run(server._list_tools())
-        tool = next(t for t in tools if t.name == "add_document")
+        add_document = next(t for t in tools if t.name == "add_document")
 
-        assert tool.description is not None
-        assert "document_id" in tool.description, (
+        assert add_document.description is not None
+        assert "document_id" in add_document.description, (
             "the add_document tool description must document the "
             "document_id response field so MCP clients discover it"
         )

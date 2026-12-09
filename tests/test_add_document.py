@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from simple_rag.schema_loader import SchemaValidationError
-from simple_rag.tools.add_document import _count_extraction
+from simple_rag.tools.add_document import _count_extraction, _extraction_store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -353,8 +353,6 @@ class TestCountExtraction:
 
     def test_extraction_store_accessor_walks_to_component_store(self) -> None:
         """The accessor is the single place the store walk is spelled out."""
-        from simple_rag.tools.add_document import _extraction_store
-
         store = MagicMock()
         pipeline = MagicMock()
         pipeline.runner.pipeline.store = store
@@ -484,7 +482,6 @@ class TestAddDocumentPipelineError:
         assert any(
             r.exc_info is not None for r in error_records
         ), "expected the exception traceback to be logged"
-        # Sensitive data stays out of logs: the title is not logged.
         assert "Doc" not in text
 
     def test_invalid_datasource_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:

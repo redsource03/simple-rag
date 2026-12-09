@@ -29,8 +29,6 @@ from neo4j_graphrag.llm.types import LLMResponse
 
 pytestmark = pytest.mark.integration
 
-# A content-bearing document: one chunk is enough to exercise the
-# Document/Chunk/FROM_DOCUMENT write shape end to end.
 _INGEST_CONTENT = (
     "Document identifier probe. This short text exercises the ingestion "
     "write path end to end: one Document node, one Chunk, and the "
@@ -50,10 +48,10 @@ class _StubLLM(LLMInterface):
     def __init__(self) -> None:
         super().__init__(model_name="stub-llm")
 
-    def invoke(self, *args: Any, **kwargs: Any) -> LLMResponse:
+    def invoke(self, *args: Any) -> LLMResponse:
         return LLMResponse(content='{"nodes": [], "relationships": []}')
 
-    async def ainvoke(self, *args: Any, **kwargs: Any) -> LLMResponse:
+    async def ainvoke(self, *args: Any) -> LLMResponse:
         return LLMResponse(content='{"nodes": [], "relationships": []}')
 
 
@@ -106,11 +104,11 @@ def stubbed_pipeline_factory(monkeypatch: pytest.MonkeyPatch) -> Any:
 def _document_nodes(graph_driver: Any, title: str) -> list[dict[str, Any]]:
     """All Document nodes with the given title, as property dicts."""
     with graph_driver.session(database="neo4j") as session:
-        result = session.run(
+        query = session.run(
             "MATCH (d:Document {title: $title}) RETURN properties(d) AS props",
             title=title,
         )
-        return [record["props"] for record in result]
+        return [record["props"] for record in query]
 
 
 class TestDocumentIdOnRealNeo4j:
@@ -133,15 +131,12 @@ class TestDocumentIdOnRealNeo4j:
 
         assert result["status"] == "success", f"add_document failed: {result.get('error')}"
         document_id = result["document_id"]
-        # The response contract: a valid uuid4 in a stable, named field.
         assert uuid.UUID(document_id).version == 4
 
         nodes = _document_nodes(graph_driver, "Doc-Id Probe")
         assert len(nodes) == 1, "the ingest must write exactly one Document node"
         assert nodes[0]["document_id"] == document_id
 
-        # The spec's addressing contract: findable by direct Cypher on the
-        # document_id property, not on node identity or title alone.
         with graph_driver.session(database="neo4j") as session:
             found = session.run(
                 "MATCH (d:Document) WHERE d.document_id = $id RETURN d.title AS title",
