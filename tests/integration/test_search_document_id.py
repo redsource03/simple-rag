@@ -140,8 +140,6 @@ class TestSearchSurfacesDocumentId:
 
         assert search_result["status"] == "success", f"search failed: {search_result.get('error')}"
         assert search_result["total_count"] >= 1
-        # The library's default record formatter stringifies the whole
-        # record, so the row's document_id field rides through in content.
         contents = [str(item["content"]) for item in search_result["results"]]
         assert all(
             document_id in content for content in contents
@@ -207,8 +205,6 @@ class TestSearchSurfacesDocumentId:
                 relationship_types=["CONTAINS", "DEPENDS_ON"],
             )
         )
-        # Bind the legacy chunk as `node` with a score, mirroring what the
-        # vector-search base query produces.
         base_query = (
             "MATCH (node:Chunk) WITH node, 1.0 AS score " "ORDER BY score DESC LIMIT $top_k"
         )

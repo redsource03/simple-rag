@@ -119,10 +119,7 @@ class TestRetrieverConstructorContract:
 
 class TestSearchSuccess:
     def test_search_returns_success_dict(self) -> None:
-        """Success path returns status='success' with results and total_count.
-        The library's default record formatter stringifies the whole record
-        into ``content``, so the new document_id field (issue #29) rides
-        through automatically."""
+        """Success path returns status='success' with results and total_count."""
         from simple_rag.tools.search import search
 
         mock_response = _make_mock_search_response(
@@ -168,9 +165,6 @@ class TestSearchSuccess:
         assert result["results"][1]["content"] == "chunk2"
 
     def test_search_rows_copy_metadata_verbatim(self) -> None:
-        """The tool copies each retriever item's metadata verbatim into the
-        result row, including the new document_id field (issue #29); a row
-        whose metadata is missing simply maps to an empty dict."""
         from simple_rag.tools.search import search
 
         first_item = MagicMock()

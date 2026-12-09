@@ -102,10 +102,7 @@ async def search(
         On success:
             {
                 "status": "success",
-                "results": [...],   # each row's content is the whole
-                                    # record; its document_id field names
-                                    # the parent Document (null for
-                                    # documents ingested before issue #27)
+                "results": [...],
                 "total_count": int,
                 "filters": {...},
             }
