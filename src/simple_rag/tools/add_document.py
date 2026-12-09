@@ -137,11 +137,12 @@ async def add_document(
 ) -> dict[str, Any]:
     """Add a document to the knowledge graph via SimpleKGPipeline.
 
-    On success the response includes a ``document_id``: a uuid4 generated
-    per ingest and stored on the Document node as a property. It is the
-    stable handle for the ingested document — persist it and refer to the
-    document by it. Re-ingesting the same content intentionally produces a
-    new id.
+    ``document_id`` is a uuid4 generated per ingest, returned in the success
+    response and attached to the Document node as a property (via document
+    metadata). It is the caller's stable handle for the ingested document:
+    persist it and refer to the document by it. Re-ingesting the same
+    content intentionally produces a new id, and future tools must MATCH on
+    the ``document_id`` property — never on node identity.
 
     Args:
         datasource_id: The schema identifier (e.g., ``"tech-architecture"``).
@@ -168,12 +169,6 @@ async def add_document(
                 "title": str,
                 "error": str,
             }
-
-    The ``document_id`` is a uuid4 generated per ingest and attached to
-    the Document node as a property (via document metadata). It is the
-    caller's stable handle for the ingested document: re-ingesting the
-    same content intentionally produces a new id, and future tools must
-    MATCH on the ``document_id`` property — never on node identity.
     """
     document_id = str(uuid.uuid4())
     try:
