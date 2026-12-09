@@ -113,26 +113,18 @@ def _validate_patterns(
                 f"patterns[{i}] must be a three-element list of strings; "
                 f"found {pattern!r}.",
             )
-        node_type, relationship_type, target_type = pattern
-        if node_type not in node_types:
-            raise _validation_error(
-                schema_id,
-                f"patterns[{i}] references undeclared node type "
-                f"'{node_type}'. Declared node types: {sorted(node_types)}.",
-            )
-        if relationship_type not in relationship_types:
-            raise _validation_error(
-                schema_id,
-                f"patterns[{i}] references undeclared relationship type "
-                f"'{relationship_type}'. Declared relationship types: "
-                f"{sorted(relationship_types)}.",
-            )
-        if target_type not in node_types:
-            raise _validation_error(
-                schema_id,
-                f"patterns[{i}] references undeclared node type "
-                f"'{target_type}'. Declared node types: {sorted(node_types)}.",
-            )
+        endpoints = (
+            ("node type", pattern[0], node_types),
+            ("relationship type", pattern[1], relationship_types),
+            ("node type", pattern[2], node_types),
+        )
+        for kind, token, declared in endpoints:
+            if token not in declared:
+                raise _validation_error(
+                    schema_id,
+                    f"patterns[{i}] references undeclared {kind} '{token}'. "
+                    f"Declared {kind}s: {sorted(declared)}.",
+                )
 
 
 def load_schema(
@@ -195,13 +187,15 @@ def load_schema(
     result = dict(data)
     result["id"] = datasource_id
 
-    node_types = result["node_types"]
-    relationship_types = result["relationship_types"]
-    patterns = result["patterns"]
-
-    _validate_vocabulary("node_types", node_types, datasource_id)
-    _validate_vocabulary("relationship_types", relationship_types, datasource_id)
-    _validate_patterns(patterns, set(node_types), set(relationship_types), datasource_id)
+    _validate_vocabulary("node_types", result["node_types"], datasource_id)
+    _validate_vocabulary("relationship_types", result["relationship_types"], datasource_id)
+    node_type_set = set(result["node_types"])
+    _validate_patterns(
+        result["patterns"],
+        node_type_set,
+        set(result["relationship_types"]),
+        datasource_id,
+    )
 
     if "indexes" not in result or not isinstance(result["indexes"], list):
         raise _validation_error(
@@ -209,7 +203,6 @@ def load_schema(
             "missing or has invalid 'indexes' key. "
             "Expected a list of node types.",
         )
-    node_type_set = set(node_types)
     for index in result["indexes"]:
         if index not in node_type_set:
             raise _validation_error(
