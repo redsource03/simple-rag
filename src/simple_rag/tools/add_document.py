@@ -201,7 +201,13 @@ async def add_document(
         }
 
     except ValueError as exc:
-        # Invalid datasource_id — schema not found
+        # Invalid datasource_id — schema not found. User-facing message only:
+        # no stack trace (the reason is the message itself).
+        logger.error(
+            "add_document rejected: invalid datasource_id=%r (document_id=%s)",
+            datasource_id,
+            document_id,
+        )
         return {
             "status": "error",
             "title": title,
@@ -209,7 +215,19 @@ async def add_document(
         }
 
     except Exception as exc:
-        # Any pipeline error (Neo4j connection, LLM failure, etc.)
+        # Any pipeline error (Neo4j connection, LLM failure, etc.). The error
+        # dict is the user-facing surface; the log carries the context needed
+        # to diagnose it — including the generated document_id, because a
+        # failed run may still have created a Document node (the write is a
+        # plain CREATE before resolution), and the id is the only handle on
+        # it. No content or title in the log: titles can carry sensitive
+        # data; datasource_id and document_id are the safe correlation keys.
+        logger.error(
+            "add_document failed: pipeline run raised (datasource_id=%r, document_id=%s)",
+            datasource_id,
+            document_id,
+            exc_info=True,
+        )
         return {
             "status": "error",
             "title": title,

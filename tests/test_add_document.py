@@ -13,6 +13,7 @@ Covers:
 
 import asyncio
 import logging
+import re
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -452,6 +453,59 @@ class TestAddDocumentPipelineError:
 
         assert result["status"] == "error"
         assert "unexpected" in result["error"]
+
+    def test_pipeline_failure_is_logged_with_context(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A pipeline failure is logged with datasource_id and the generated
+        document_id plus the traceback, so failures are diagnosable from logs
+        alone and the id can be used to locate any Document node the failed
+        run may have written (a plain CREATE can land before the failure)."""
+        mock_pipeline = MagicMock()
+        mock_pipeline.run_async = AsyncMock(side_effect=RuntimeError("Neo4j down"))
+
+        with caplog.at_level(logging.ERROR, logger="simple_rag.tools.add_document"):
+            with _patched_pipeline(mock_pipeline):
+                result = _run_add_document(
+                    datasource_id="tech-architecture",
+                    content="content",
+                    title="Doc",
+                )
+
+        assert result["status"] == "error"
+        error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert error_records, "expected an ERROR log for the pipeline failure"
+        text = error_records[0].getMessage()
+        assert "tech-architecture" in text
+        logged_ids = re.findall(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", text
+        )
+        assert len(logged_ids) == 1, f"expected exactly one uuid4 document_id in the log: {text!r}"
+        assert any(
+            r.exc_info is not None for r in error_records
+        ), "expected the exception traceback to be logged"
+        # Sensitive data stays out of logs: the title is not logged.
+        assert "Doc" not in text
+
+    def test_invalid_datasource_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        """An invalid datasource_id rejection is logged with the datasource
+        and the generated document_id (no traceback: the message is the
+        reason)."""
+        with caplog.at_level(logging.ERROR, logger="simple_rag.tools.add_document"):
+            with patch(
+                "simple_rag.tools.add_document._get_kg_pipeline",
+                side_effect=ValueError("Schema 'nonexistent' not found"),
+            ):
+                _run_add_document(
+                    datasource_id="nonexistent",
+                    content="content",
+                    title="Doc",
+                )
+
+        error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert error_records, "expected an ERROR log for the invalid datasource"
+        assert "nonexistent" in error_records[0].getMessage()
+        assert error_records[0].exc_info is None
 
 
 # ---------------------------------------------------------------------------
