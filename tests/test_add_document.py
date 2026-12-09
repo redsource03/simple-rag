@@ -7,10 +7,13 @@ Covers:
 - Invalid datasource_id error (ValueError from schema_loader)
 - Pipeline error handling (exception propagation)
 - Tags/source default handling
+- document_id: a uuid4 identity generated per ingest, returned in the
+  success dict and transported through document_metadata (issue #27)
 """
 
 import asyncio
 import logging
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -158,13 +161,14 @@ class TestAddDocumentSuccess:
 
     def test_add_document_calls_pipeline_with_content(self) -> None:
         """Pipeline is called with the document content via run_async(text=...)
-        and the title via document_metadata, so the lexical graph writes the
-        title onto the Document node (the retrieval query reads doc.title)."""
+        and the title plus per-ingest document_id via document_metadata, so the
+        lexical graph writes both onto the Document node (the retrieval query
+        reads doc.title; the id lands as a directly queryable property)."""
         mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
         with _patched_pipeline(mock_pipeline):
-            _run_add_document(
+            result = _run_add_document(
                 datasource_id="tech-architecture",
                 content="Hello world",
                 title="Hello",
@@ -172,7 +176,10 @@ class TestAddDocumentSuccess:
 
         mock_pipeline.run_async.assert_awaited_once_with(
             text="Hello world",
-            document_metadata={"title": "Hello"},
+            document_metadata={
+                "title": "Hello",
+                "document_id": result["document_id"],
+            },
         )
 
     def test_add_document_default_tags_is_empty_list(self) -> None:
@@ -204,6 +211,69 @@ class TestAddDocumentSuccess:
             )
 
         assert result["source"] is None
+
+
+# ---------------------------------------------------------------------------
+# document_id identity (issue #27)
+# ---------------------------------------------------------------------------
+
+
+class TestDocumentIdIdentity:
+    def test_success_dict_carries_uuid_document_id(self) -> None:
+        """The success response carries a stable, named ``document_id``
+        field holding a valid uuid4 string — the caller's handle for the
+        document it just ingested."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with _patched_pipeline(mock_pipeline):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+            )
+
+        document_id = result["document_id"]
+        assert isinstance(document_id, str)
+        parsed = uuid.UUID(document_id)
+        assert parsed.version == 4
+        assert str(parsed) == document_id
+
+    def test_each_ingest_produces_a_distinct_document_id(self) -> None:
+        """Ids are per-ingest, not per-title: two calls return distinct ids
+        even for identical content, so re-ingests create separately
+        addressable copies instead of colliding."""
+        first, result_one = _make_mock_pipeline()
+        first.run_async = AsyncMock(return_value=result_one)
+        second, result_two = _make_mock_pipeline()
+        second.run_async = AsyncMock(return_value=result_two)
+
+        with _patched_pipeline(first):
+            one = _run_add_document(datasource_id="tech-architecture", content="same", title="Same")
+        with _patched_pipeline(second):
+            two = _run_add_document(datasource_id="tech-architecture", content="same", title="Same")
+
+        assert one["document_id"] != two["document_id"]
+
+    def test_document_id_travels_via_document_metadata(self) -> None:
+        """The id rides the existing document-metadata mechanism (the one
+        that already lands ``title``), so the library merges it onto the
+        Document node's properties — no new write path."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with _patched_pipeline(mock_pipeline):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+            )
+
+        mock_pipeline.run_async.assert_awaited_once()
+        call = mock_pipeline.run_async.await_args
+        metadata = call.kwargs["document_metadata"]
+        assert metadata["document_id"] == result["document_id"]
+        assert metadata["title"] == "Doc"
 
 
 # ---------------------------------------------------------------------------

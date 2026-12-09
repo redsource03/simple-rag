@@ -30,6 +30,23 @@ class TestToolsAreRegistered:
 
         assert names == {"add_document", "search", "list_schemas"}
 
+    def test_add_document_description_documents_document_id(self) -> None:
+        """The tool description exposed to MCP clients documents the
+        ``document_id`` response field (issue #27, story 6): FastMCP builds
+        the description from the docstring text above the Args section, so
+        clients must be able to discover the enriched contract from tool
+        metadata alone."""
+        server = self._server()
+
+        tools = asyncio.run(server._list_tools())
+        tool = next(t for t in tools if t.name == "add_document")
+
+        assert tool.description is not None
+        assert "document_id" in tool.description, (
+            "the add_document tool description must document the "
+            "document_id response field so MCP clients discover it"
+        )
+
     def test_registration_survives_repeated_bootstrap(self) -> None:
         """Creating a second server does not duplicate registrations."""
         first = self._server()
