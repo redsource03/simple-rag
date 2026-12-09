@@ -170,6 +170,32 @@ class TestDeleteCascadeOnRealNeo4j:
         assert "Chunk" not in counts
         assert "Task" not in counts
 
+    async def test_chunkless_document_still_deletes(
+        self,
+        graph_driver: Any,
+    ) -> None:
+        """A Document with no chunks (empty ingestion, partial write that
+        failed before chunk creation) still deletes instead of reporting
+        not-found: UNWIND of an empty chunk list must not drop the row.
+        Regression guard for the cascade's UNWIND chunks + [null] shape."""
+        from simple_rag.tools.delete_document import delete_document
+
+        document_id = str(uuid.uuid4())
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                "CREATE (:Document {document_id: $id, title: 'Chunkless'})",
+                id=document_id,
+            )
+        assert _document_count(graph_driver, document_id) == 1
+
+        result = await delete_document(document_id)
+
+        assert result["status"] == "deleted"
+        assert result["chunks_deleted"] == 0
+        assert result["relationships_deleted"] == 0
+        assert result["orphaned_entities_deleted"] == 0
+        assert _document_count(graph_driver, document_id) == 0
+
     async def test_shared_entity_survives_with_survivor_provenance(
         self,
         stubbed_pipeline_factory: Any,

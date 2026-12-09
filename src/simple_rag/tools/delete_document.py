@@ -51,7 +51,11 @@ def set_mcp_server(server: FastMCP) -> None:
 #    clean not-found response without running any delete clause).
 # 2. Collect the document's chunks via FROM_DOCUMENT.
 # 3. Collect the entities those chunks carry FROM_CHUNK provenance from,
-#    plus the provenance relationships themselves.
+#    plus the provenance relationships themselves. UNWINDing chunks + [null]
+#    keeps the row alive when the document has no chunks (UNWIND of an empty
+#    list would drop it, making a chunk-less document look not-found); the
+#    null chunk simply yields no provenance matches, which the IS NOT NULL
+#    filters below discard.
 # 4. Compute the orphan set: a candidate entity is an orphan iff every
 #    FROM_CHUNK edge leaving it lands on a deleted chunk — entities created
 #    solely by the deleted document. Entities with any surviving provenance
@@ -72,7 +76,7 @@ WHERE doc.document_id = $document_id
 WITH doc
 OPTIONAL MATCH (c:Chunk)-[:FROM_DOCUMENT]->(doc)
 WITH doc, collect(c) AS chunks
-UNWIND chunks AS chunk
+UNWIND chunks + [null] AS chunk
 OPTIONAL MATCH (e)-[prov:FROM_CHUNK]->(chunk)
 WITH doc, chunks, collect(DISTINCT e) AS candidates, collect(prov) AS provenanceRels
 WITH doc, chunks,
