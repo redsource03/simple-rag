@@ -36,7 +36,6 @@ def _write_schema(
     patterns: list | None = None,
     description: str = "Test schema",
     required_keys: bool = True,
-    raw_yaml: str | None = None,
 ) -> Path:
     """Write one test schema YAML into *schemas_dir* and return its path.
 
@@ -44,13 +43,9 @@ def _write_schema(
     tests only override the keys they exercise. Pass a list for valid
     ``indexes`` declarations or ``omit_indexes=True`` to leave the key out.
     ``required_keys=False`` drops ``patterns`` and ``relationship_types``
-    for missing-required-key tests. ``raw_yaml`` writes the given text
-    verbatim instead of building the mapping.
+    for missing-required-key tests.
     """
     path = schemas_dir / f"{name}.yaml"
-    if raw_yaml is not None:
-        path.write_text(raw_yaml)
-        return path
     data: dict = {"node_types": node_types, "description": description}
     if not omit_indexes:
         data["indexes"] = indexes
