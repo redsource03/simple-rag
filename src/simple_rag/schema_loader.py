@@ -56,9 +56,7 @@ def _validation_error(datasource_id: str, reason: str) -> SchemaValidationError:
     ``Schema '<id>' failed validation: <reason>`` so log lines and
     agent-facing errors are consistent across branches and greppable.
     """
-    return SchemaValidationError(
-        f"Schema '{datasource_id}' failed validation: {reason}"
-    )
+    return SchemaValidationError(f"Schema '{datasource_id}' failed validation: {reason}")
 
 
 def _validate_vocabulary(key: str, value: Any, schema_id: str) -> None:
@@ -69,9 +67,7 @@ def _validate_vocabulary(key: str, value: Any, schema_id: str) -> None:
             entries are all strings.
     """
     if not isinstance(value, list) or not value:
-        raise _validation_error(
-            schema_id, f"'{key}' is required and must be a non-empty list."
-        )
+        raise _validation_error(schema_id, f"'{key}' is required and must be a non-empty list.")
     for entry in value:
         if not isinstance(entry, str):
             raise _validation_error(
@@ -99,9 +95,7 @@ def _validate_patterns(
             membership check.
     """
     if not isinstance(value, list) or not value:
-        raise _validation_error(
-            schema_id, "'patterns' is required and must be a non-empty list."
-        )
+        raise _validation_error(schema_id, "'patterns' is required and must be a non-empty list.")
     for i, pattern in enumerate(value):
         if (
             not isinstance(pattern, list)
@@ -110,8 +104,7 @@ def _validate_patterns(
         ):
             raise _validation_error(
                 schema_id,
-                f"patterns[{i}] must be a three-element list of strings; "
-                f"found {pattern!r}.",
+                f"patterns[{i}] must be a three-element list of strings; " f"found {pattern!r}.",
             )
         endpoints = (
             ("node type", pattern[0], node_types),
@@ -173,8 +166,7 @@ def load_schema(
     if not isinstance(data, dict):
         raise _validation_error(
             datasource_id,
-            "top-level YAML structure must be a mapping of keys; "
-            f"found {type(data).__name__}.",
+            "top-level YAML structure must be a mapping of keys; " f"found {type(data).__name__}.",
         )
 
     missing = sorted(_REQUIRED_KEYS - data.keys())
@@ -200,15 +192,13 @@ def load_schema(
     if "indexes" not in result or not isinstance(result["indexes"], list):
         raise _validation_error(
             datasource_id,
-            "missing or has invalid 'indexes' key. "
-            "Expected a list of node types.",
+            "missing or has invalid 'indexes' key. " "Expected a list of node types.",
         )
     for index in result["indexes"]:
         if index not in node_type_set:
             raise _validation_error(
                 datasource_id,
-                f"has invalid index entry '{index}'. "
-                f"Must be one of: {sorted(node_type_set)}",
+                f"has invalid index entry '{index}'. " f"Must be one of: {sorted(node_type_set)}",
             )
 
     return result
@@ -241,13 +231,15 @@ def list_schemas(schemas_dir: str | None | Path = None) -> list[dict[str, Any]]:
             continue
         if schema is None:
             continue
-        schemas.append({
-            "id": schema["id"],
-            "description": schema["description"],
-            "node_types": schema["node_types"],
-            "relationship_types": schema["relationship_types"],
-            "indexes": schema["indexes"],
-        })
+        schemas.append(
+            {
+                "id": schema["id"],
+                "description": schema["description"],
+                "node_types": schema["node_types"],
+                "relationship_types": schema["relationship_types"],
+                "indexes": schema["indexes"],
+            }
+        )
     return schemas
 
 

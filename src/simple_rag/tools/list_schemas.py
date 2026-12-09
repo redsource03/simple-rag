@@ -67,6 +67,3 @@ async def list_schemas() -> dict[str, Any]:
             "schemas": [],
             "error": str(exc),
         }
-
-
-

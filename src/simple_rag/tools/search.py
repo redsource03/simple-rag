@@ -185,4 +185,3 @@ async def search(
             "total_count": 0,
             "error": str(exc),
         }
-

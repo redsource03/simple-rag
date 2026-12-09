@@ -261,7 +261,9 @@ class TestLoadSchema:
             relationship_types=["RELATES_TO"],
             patterns=[["X", "DEPENDS_ON", "X"]],
         )
-        with pytest.raises(SchemaValidationError, match="undeclared relationship type 'DEPENDS_ON'"):
+        with pytest.raises(
+            SchemaValidationError, match="undeclared relationship type 'DEPENDS_ON'"
+        ):
             schema_loader.load_schema("foreign_rel", schemas_dir=str(bad_dir))
 
     def test_load_schema_missing_indexes_key(self) -> None:
@@ -300,7 +302,9 @@ class TestLoadSchema:
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
         _write_schema(bad_dir, "bad_indexes", node_types=["X"], indexes="X")
-        with pytest.raises(SchemaValidationError, match=r"^Schema 'bad_indexes' failed validation: "):
+        with pytest.raises(
+            SchemaValidationError, match=r"^Schema 'bad_indexes' failed validation: "
+        ):
             schema_loader.load_schema("bad_indexes", schemas_dir=str(bad_dir))
 
     def test_load_schema_valid_indexes(self) -> None:
@@ -393,7 +397,9 @@ class TestBuildPipelineConfig:
         self._tmpdir.cleanup()
 
     def test_build_pipeline_config_success(self) -> None:
-        config = schema_loader.build_pipeline_config("tech-architecture", schemas_dir=self._schemas_dir)
+        config = schema_loader.build_pipeline_config(
+            "tech-architecture", schemas_dir=self._schemas_dir
+        )
         assert isinstance(config, dict)
         assert config["node_types"] == ["System", "Component", "Interface"]
         assert config["relationship_types"] == ["DEPENDS_ON", "PROXIES_TO"]
@@ -407,7 +413,9 @@ class TestBuildPipelineConfig:
             assert "nonexistent" in str(exc)
 
     def test_build_pipeline_config_output_shape(self) -> None:
-        config = schema_loader.build_pipeline_config("tech-architecture", schemas_dir=self._schemas_dir)
+        config = schema_loader.build_pipeline_config(
+            "tech-architecture", schemas_dir=self._schemas_dir
+        )
         assert set(config.keys()) == {"node_types", "relationship_types", "patterns"}
 
 

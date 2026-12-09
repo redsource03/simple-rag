@@ -92,9 +92,7 @@ class TestProviderConfig:
         assert config.is_ollama() is True
         assert config.is_openai() is False
 
-    def test_from_env_provider_selection(
-        self, monkeypatch: "pytest.MonkeyPatch"
-    ) -> None:
+    def test_from_env_provider_selection(self, monkeypatch: "pytest.MonkeyPatch") -> None:
         monkeypatch.setenv("LLM_PROVIDER", "openai")
         monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
         config = ProviderConfig.from_env()
@@ -159,6 +157,7 @@ class TestAppConfig:
         config = AppConfig()
         d = config.to_dict()
         import json
+
         json.dumps(d)  # raises if not serializable
 
     def test_debug_from_env(self, monkeypatch: "pytest.MonkeyPatch") -> None:

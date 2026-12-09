@@ -49,17 +49,13 @@ class TestWriteShapeConstants:
 
 
 class TestGeneratedQueryTargetsWriteShape:
-    def test_query_traverses_chunk_to_document_relationship(
-        self, generated_query: str
-    ) -> None:
+    def test_query_traverses_chunk_to_document_relationship(self, generated_query: str) -> None:
         assert f"-[:{DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE}]->" in generated_query
 
     def test_query_matches_document_node_label(self, generated_query: str) -> None:
         assert f":{DEFAULT_DOCUMENT_NODE_LABEL}" in generated_query
 
-    def test_query_traverses_entity_to_chunk_relationship(
-        self, generated_query: str
-    ) -> None:
+    def test_query_traverses_entity_to_chunk_relationship(self, generated_query: str) -> None:
         assert f"-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->" in generated_query
 
     def test_query_matches_chunk_node_label(self, generated_query: str) -> None:
@@ -70,9 +66,7 @@ class TestGeneratedQueryTargetsWriteShape:
         index does), but the base-query contract is pinned by
         TestWriteShapeConstants above.
         """
-        assert f"(e)-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)" in (
-            generated_query
-        )
+        assert f"(e)-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)" in (generated_query)
         # The Chunk label the base query matches is a library constant —
         # assert the contract value here so a rename fails loudly.
         assert DEFAULT_CHUNK_NODE_LABEL == "Chunk"
@@ -85,9 +79,7 @@ class TestEntityWriteShape:
         """__Entity__ never appears as a traversal label requirement."""
         assert f"(:{BASE_ENTITY_LABEL})" not in generated_query
 
-    def test_query_strips_base_entity_label_from_entity_type(
-        self, generated_query: str
-    ) -> None:
+    def test_query_strips_base_entity_label_from_entity_type(self, generated_query: str) -> None:
         """The reported entity_type strips __Entity__ via the exact expression.
 
         A substring check like ``BASE_ENTITY_LABEL.strip("_") in query``
@@ -99,13 +91,9 @@ class TestEntityWriteShape:
             in generated_query
         )
 
-    def test_query_strips_base_entity_label_from_neighbor_type(
-        self, generated_query: str
-    ) -> None:
+    def test_query_strips_base_entity_label_from_neighbor_type(self, generated_query: str) -> None:
         """Neighbor types reported in connections strip __Entity__ exactly."""
-        assert f'[l IN labels(neighbor) WHERE l <> "{BASE_ENTITY_LABEL}"][0]' in (
-            generated_query
-        )
+        assert f'[l IN labels(neighbor) WHERE l <> "{BASE_ENTITY_LABEL}"][0]' in (generated_query)
 
     def test_entity_type_filter_keeps_exact_rejection_expression(self) -> None:
         """With entity_types narrowed, the exact expression is still pinned."""
@@ -116,16 +104,11 @@ class TestEntityWriteShape:
             ),
             entity_types=["Task"],
         )
-        assert (
-            f'[l IN labels(e) WHERE l <> "{BASE_ENTITY_LABEL}"][0] AS entity_type'
-            in query
-        )
+        assert f'[l IN labels(e) WHERE l <> "{BASE_ENTITY_LABEL}"][0] AS entity_type' in query
 
 
 class TestSchemaVocabularyInQuery:
-    def test_query_traverses_schema_node_type_labels(
-        self, generated_query: str
-    ) -> None:
+    def test_query_traverses_schema_node_type_labels(self, generated_query: str) -> None:
         assert "Task" in generated_query
         assert "Milestone" in generated_query
 
@@ -141,28 +124,20 @@ class TestSchemaVocabularyInQuery:
 
 
 class TestNeighborRestriction:
-    def test_neighbors_are_restricted_to_schema_node_types(
-        self, generated_query: str
-    ) -> None:
+    def test_neighbors_are_restricted_to_schema_node_types(self, generated_query: str) -> None:
         """The traversal restricts neighbor labels to the schema's node types
         as a quoted label list, so Document/Chunk nodes cannot be reported as
         typed neighbors (Spec: neighbors restricted to schema node types). A
         pipe-joined string would match no real label."""
-        assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" in (
-            generated_query
-        )
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" in (generated_query)
         assert "['Task|Milestone']" not in generated_query
 
-    def test_entity_traversal_anchored_and_label_restricted(
-        self, generated_query: str
-    ) -> None:
+    def test_entity_traversal_anchored_and_label_restricted(self, generated_query: str) -> None:
         """The traversal anchors entities to the vector-matched chunk via
         FROM_CHUNK (the library's write-shape edge) with a label-restricted
         source, so typed-neighbor collection is per-chunk, not a graph-wide
         scan."""
-        assert f"(e)-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)" in (
-            generated_query
-        )
+        assert f"(e)-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)" in (generated_query)
         assert "WHERE e:(Task|Milestone)" in generated_query
 
     def test_entity_type_filter_narrows_the_restriction(self) -> None:

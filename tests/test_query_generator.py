@@ -178,16 +178,12 @@ class TestEntityTypesFilter:
         assert warnings, "expected a warning for the unknown entity_type"
         assert any("Nonexistent" in r.getMessage() for r in warnings)
 
-    def test_none_entity_types_produces_no_filter(
-        self, vocabulary: SchemaVocabulary
-    ) -> None:
+    def test_none_entity_types_produces_no_filter(self, vocabulary: SchemaVocabulary) -> None:
         query = generate_retrieval_query(schema_vocabulary=vocabulary, entity_types=None)
         # No narrowing: both schema labels remain in the alternation
         assert "Task|Milestone" in query
 
-    def test_empty_entity_types_produces_no_filter(
-        self, vocabulary: SchemaVocabulary
-    ) -> None:
+    def test_empty_entity_types_produces_no_filter(self, vocabulary: SchemaVocabulary) -> None:
         query = generate_retrieval_query(schema_vocabulary=vocabulary, entity_types=[])
         assert "Task|Milestone" in query
 
@@ -202,9 +198,7 @@ class TestNeighborRestriction:
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" in query
 
-    def test_traversal_never_matches_pipe_joined_string(
-        self, vocabulary: SchemaVocabulary
-    ) -> None:
+    def test_traversal_never_matches_pipe_joined_string(self, vocabulary: SchemaVocabulary) -> None:
         """Regression: the broken form l IN ['Task|Milestone'] must not return."""
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "['Task|Milestone']" not in query
@@ -222,15 +216,11 @@ class TestNeighborRestriction:
     def test_narrowed_entity_types_narrow_the_restriction(
         self, vocabulary: SchemaVocabulary
     ) -> None:
-        query = generate_retrieval_query(
-            schema_vocabulary=vocabulary, entity_types=["Task"]
-        )
+        query = generate_retrieval_query(schema_vocabulary=vocabulary, entity_types=["Task"])
         assert "any(l IN labels(neighbor) WHERE l IN ['Task'])" in query
         assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" not in query
 
-    def test_neighbor_traversal_keeps_self_loop_guard(
-        self, vocabulary: SchemaVocabulary
-    ) -> None:
+    def test_neighbor_traversal_keeps_self_loop_guard(self, vocabulary: SchemaVocabulary) -> None:
         """The neighbor traversal keeps the self-loop guard (neighbor <> e)."""
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "OPTIONAL MATCH path = (e)-[:CONTAINS|DEPENDS_ON*1..2]-(neighbor)" in query

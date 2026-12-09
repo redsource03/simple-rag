@@ -271,9 +271,9 @@ class TestCountExtraction:
 
         assert counts["entities"] == 0
         assert "project-plan" in caplog.text
-        assert any(r.exc_info is not None for r in caplog.records), (
-            "expected the exception traceback to be logged"
-        )
+        assert any(
+            r.exc_info is not None for r in caplog.records
+        ), "expected the exception traceback to be logged"
 
     def test_extraction_store_accessor_walks_to_component_store(self) -> None:
         """The accessor is the single place the store walk is spelled out."""
@@ -315,8 +315,7 @@ class TestAddDocumentInvalidDatasource:
         with patch(
             "simple_rag.tools.add_document._get_kg_pipeline",
             side_effect=SchemaValidationError(
-                "Schema 'broken' failed validation: missing required key(s): "
-                "['description']."
+                "Schema 'broken' failed validation: missing required key(s): " "['description']."
             ),
         ):
             result = _run_add_document(
@@ -351,9 +350,7 @@ class TestAddDocumentPipelineError:
     def test_add_document_pipeline_exception_returns_error(self) -> None:
         """Pipeline errors are caught and returned as error dict."""
         mock_pipeline = MagicMock()
-        mock_pipeline.run_async = AsyncMock(
-            side_effect=RuntimeError("Neo4j connection failed")
-        )
+        mock_pipeline.run_async = AsyncMock(side_effect=RuntimeError("Neo4j connection failed"))
 
         with _patched_pipeline(mock_pipeline):
             result = _run_add_document(

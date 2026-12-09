@@ -115,9 +115,7 @@ def effective_max_hops(max_hops: int) -> int:
     return max(MIN_HOPS, min(int(max_hops), MAX_HOPS))
 
 
-def _validate_entity_types(
-    vocabulary: SchemaVocabulary, entity_types: Sequence[str]
-) -> list[str]:
+def _validate_entity_types(vocabulary: SchemaVocabulary, entity_types: Sequence[str]) -> list[str]:
     """Validate entity_types as identifiers; warn on labels outside the schema.
 
     Unknown labels are logged as warnings and passed through unchanged
@@ -192,9 +190,7 @@ def generate_retrieval_query(
     safe_hops = effective_max_hops(max_hops)
 
     active_types = (
-        _validate_entity_types(vocabulary, entity_types)
-        if entity_types
-        else vocabulary.node_types
+        _validate_entity_types(vocabulary, entity_types) if entity_types else vocabulary.node_types
     )
     # Pipe-joined label alternation for Cypher's (e:(A|B)) label syntax.
     entity_label_alternation = "|".join(active_types)
@@ -205,8 +201,7 @@ def generate_retrieval_query(
     rel_type_alternation = "|".join(vocabulary.relationship_types)
 
     logger.debug(
-        "Generating retrieval query: node_types=%s, relationship_types=%s, "
-        "max_hops=%d",
+        "Generating retrieval query: node_types=%s, relationship_types=%s, " "max_hops=%d",
         list(vocabulary.node_types),
         list(vocabulary.relationship_types),
         safe_hops,

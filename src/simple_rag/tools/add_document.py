@@ -93,15 +93,12 @@ def _count_extraction(
     try:
         # PipelineResult carries no component results; the component store
         # on the pipeline that produced it does (keyed "{run_id}:{stage}").
-        extracted = _extraction_store(pipeline).all().get(
-            f"{result.run_id}:{_EXTRACTOR_COMPONENT}"
-        )
+        extracted = _extraction_store(pipeline).all().get(f"{result.run_id}:{_EXTRACTOR_COMPONENT}")
         nodes = (extracted or {}).get("nodes") or []
         entity_nodes = [
             node
             for node in nodes
-            if (node.get("label") if isinstance(node, dict) else None)
-            not in _LEXICAL_NODE_LABELS
+            if (node.get("label") if isinstance(node, dict) else None) not in _LEXICAL_NODE_LABELS
         ]
         entities = len(entity_nodes)
         rels = (extracted or {}).get("relationships") or []
@@ -197,6 +194,3 @@ async def add_document(
             "title": title,
             "error": str(exc),
         }
-
-
-
