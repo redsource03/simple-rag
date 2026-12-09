@@ -14,7 +14,8 @@ src/simple_rag/
 ├── schema_loader.py     # Load/list predefined schemas from YAML files
 ├── graph/
 │   ├── driver.py        # Neo4j driver singleton + vector index management
-│   └── pipeline.py      # SimpleKGPipeline factory (schema-aware)
+│   ├── pipeline.py      # SimpleKGPipeline factory (schema-aware)
+│   └── query_generator.py  # Schema-vocabulary retrieval query builder
 ├── llm/
 │   ├── factory.py       # Provider-agnostic LLM/embedder factory
 │   └── rate_limiter.py  # RateLimitedOllamaLLM wrapper
@@ -69,8 +70,8 @@ The MCP server will be available at `http://localhost:8000`.
 
 ## Schema Directory
 
-Predefined schemas are loaded from `src/simple_rag/schemas/` (YAML files).
-Each file defines node types, relationship types, and extraction patterns
+Predefined schemas are loaded from `.agents/schemas/` (YAML files), configurable via the `SCHEMAS_DIR` environment variable (set it for Docker
+installs, where the default relative path does not resolve). Each file defines node types, relationship types, and extraction patterns
 for a specific knowledge domain.
 
 ## Testing
@@ -97,7 +98,8 @@ for the rationale.
 
 ## Codebase Design
 
-See `docs/adr/0001-predefined-schemas.md` for the architectural decision
-record that explains the predefined schemas approach.
+See `docs/adr/` for the architectural decision records (integration test
+strategy, schema-declared vector indexes, default-schema vocabulary).
 
+See `PROJECT.md` for the project goal, roadmap, and current stats.
 See `GLOSSARY.md` for domain terminology.
