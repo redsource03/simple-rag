@@ -10,8 +10,6 @@ that changes the write shape fails loudly here instead of silently
 orphaning data in production deletes.
 """
 
-import inspect
-
 from neo4j_graphrag.components.types import (
     DEFAULT_CHUNK_NODE_LABEL,
     DEFAULT_DOCUMENT_NODE_LABEL,

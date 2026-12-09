@@ -24,11 +24,6 @@ from simple_rag.graph.driver import _get_driver
 
 logger = logging.getLogger(__name__)
 
-# The cascade's transaction timeout, in seconds. The query is one write
-# transaction whose cost scales with the document's chunk and entity count;
-# the bound keeps a pathological graph (or a wedged database) from pinning a
-# pooled connection forever. Configurable via the environment so an operator
-# can raise it for a legitimately huge document without a code change.
 _DEFAULT_TRANSACTION_TIMEOUT_SECONDS = 300.0
 
 
@@ -36,8 +31,7 @@ def _transaction_timeout() -> float:
     """Cascade transaction timeout in seconds (env-configurable, > 0).
 
     A malformed or non-positive value falls back to the default with a
-    warning: a mistyped timeout must never silently disable the bound (or
-    crash the delete — the timeout is protection, not a precondition).
+    warning.
     """
     raw = os.getenv("SIMPLE_RAG_DELETE_TX_TIMEOUT", "").strip()
     if not raw:
@@ -83,35 +77,6 @@ def set_mcp_server(server: FastMCP) -> None:
     )(delete_document)
 
 
-# The cascade query the tool executes in one write transaction (verified
-# against the neo4j:5.23.0 image the docker-compose database and the
-# integration suite use). Its steps, in order:
-# 1. Resolve the Document by ``document_id``; absent -> not-found (the first
-#    MATCH yields no rows, so nothing is deleted and the tool returns its
-#    clean not-found response without running any delete clause).
-# 2. Collect the document's chunks via FROM_DOCUMENT.
-# 3. Collect the entities those chunks carry FROM_CHUNK provenance from,
-#    plus the provenance relationships themselves. UNWINDing chunks + [null]
-#    keeps the row alive when the document has no chunks (UNWIND of an empty
-#    list would drop it, making a chunk-less document look not-found); the
-#    null chunk simply yields no provenance matches, which the IS NOT NULL
-#    filters below discard.
-# 4. Compute the orphan set: a candidate entity is an orphan iff every
-#    FROM_CHUNK edge leaving it lands on a deleted chunk — entities created
-#    solely by the deleted document. Entities with any surviving provenance
-#    are kept, even when entity resolution merged them across documents by
-#    name. No entity-relationship (IS_A, PART_OF, ...) traversal is
-#    attempted: an entity kept for surviving provenance may still carry
-#    relationships into the deleted content's neighborhood; that residue is
-#    accepted and documented, not chased.
-# 5. Delete the collected provenance relationships, then the orphan
-#    entities, then the chunks (FOREACH per collected item — Neo4j 5's
-#    DETACH DELETE takes a single entity, not a list), then the Document.
-# The RETURN counts are the aggregation of the collected lists: because
-# every collected element is a value that exists at collection time, each
-# count equals what its corresponding delete clause removes. The orphan
-# count uses COUNT (DISTINCT ...) so one entity fed by several deleted
-# chunks is counted once — native Cypher, so the query needs no APOC.
 _CASCADE_QUERY = """
 MATCH (doc:Document)
 WHERE doc.document_id = $document_id
@@ -180,9 +145,6 @@ async def delete_document(document_id: str) -> dict[str, Any]:
         neo4j_config = Neo4jConfig.from_env()
         started = time.monotonic()
 
-        # timeout is server-enforced (Neo4j kills the query past the limit);
-        # the transaction still rolls back on timeout, so the all-or-nothing
-        # guarantee holds.
         with driver.session(database=neo4j_config.database) as session:
             record = session.run(
                 _CASCADE_QUERY,
