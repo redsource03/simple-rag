@@ -157,7 +157,9 @@ class TestAddDocumentSuccess:
         assert result["title"] == "Test Doc"
 
     def test_add_document_calls_pipeline_with_content(self) -> None:
-        """Pipeline is called with the document content via run_async(text=...)."""
+        """Pipeline is called with the document content via run_async(text=...)
+        and the title via document_metadata, so the lexical graph writes the
+        title onto the Document node (the retrieval query reads doc.title)."""
         mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
@@ -168,7 +170,10 @@ class TestAddDocumentSuccess:
                 title="Hello",
             )
 
-        mock_pipeline.run_async.assert_awaited_once_with(text="Hello world")
+        mock_pipeline.run_async.assert_awaited_once_with(
+            text="Hello world",
+            document_metadata={"title": "Hello"},
+        )
 
     def test_add_document_default_tags_is_empty_list(self) -> None:
         """When tags is None, the result defaults to an empty list."""
