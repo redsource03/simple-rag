@@ -78,12 +78,11 @@ class TestDeleteDocumentDeleted:
     def test_deleted_status_carries_best_effort_counts(self) -> None:
         """The cascade row's counts land in the response with the documented
         keys, and the status distinguishes deletion from not-found."""
-        record = MagicMock()
-        record.__getitem__.side_effect = lambda key: {
+        record = {
             "chunksDeleted": 2,
             "relationshipsDeleted": 5,
             "orphansDeleted": 1,
-        }[key]
+        }
         driver = _mock_driver(record=record)
 
         with patch("simple_rag.tools.delete_document._get_driver", return_value=driver):
@@ -97,12 +96,11 @@ class TestDeleteDocumentDeleted:
 
     def test_summarize_cascade_maps_return_row(self) -> None:
         """The RETURN row's aliases map to the response's count fields."""
-        record = MagicMock()
-        record.__getitem__.side_effect = {
+        record = {
             "chunksDeleted": 3,
             "relationshipsDeleted": 7,
             "orphansDeleted": 2,
-        }.__getitem__
+        }
 
         assert _summarize_cascade(record) == {
             "chunks_deleted": 3,
