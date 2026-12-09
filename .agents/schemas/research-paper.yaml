@@ -32,4 +32,4 @@ description: >
   Schema for research papers. Models authors, institutions, concepts, methods,
   and results, plus citation relationships between papers. Concept is shared
   with the default schema and means "topic discussed" in both; the shared
-  vector index is intentional (ADR 0004).
+  vector index is intentional.

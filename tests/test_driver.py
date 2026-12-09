@@ -200,9 +200,6 @@ class TestGetDriver:
 class TestEnsureAllIndexes:
     def test_index_name_for_label_is_snake_case(self) -> None:
         """Multi-word labels convert CamelCase/spaces to real snake_case.
-
-        ADR-0003 requires lowercase snake_case '{label}_index': 'ProjectPlan'
-        must yield 'project_plan_index', not 'projectplan_index'.
         """
         assert driver._index_name_for_label("System") == "system_index"
         assert driver._index_name_for_label("ProjectPlan") == "project_plan_index"

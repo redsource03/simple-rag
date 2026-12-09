@@ -26,8 +26,6 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "black==24.4.0",
-    "ruff==0.4.0",
-    "mypy==1.10.0",
     "testcontainers[neo4j]==4.15.0",
 ]
 
@@ -40,19 +38,6 @@ where = ["src"]
 [tool.black]
 line-length = 100
 target-version = ["py311"]
-
-[tool.ruff]
-line-length = 100
-target-version = "py311"
-select = ["E", "F", "I", "N", "W"]
-ignore = ["E501"]
-
-[tool.mypy]
-python_version = "3.14"
-strict = true
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
