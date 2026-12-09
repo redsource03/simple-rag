@@ -14,6 +14,7 @@ empty graph and tests are deterministic and order-independent.
 """
 
 import os
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -224,7 +225,7 @@ def seed_write_shape(graph_driver: Any) -> dict[str, Any]:
     The shape mirrors what the ingestion pipeline writes (see the Write Shape
     glossary entry and the query generator's module docstring):
 
-        (:Document {title})*1
+        (:Document {title, document_id})*1
         (:Chunk {text})-[:FROM_DOCUMENT]->(:Document)
         (:Task|:Milestone: __Entity__ {name, description})-[:FROM_CHUNK]->(:Chunk)
         (entity)-[:CONTAINS|DEPENDS_ON*1..2]-(neighbor entity)
@@ -234,6 +235,7 @@ def seed_write_shape(graph_driver: Any) -> dict[str, Any]:
     """
     seed = {
         "doc_title": "Seed Document",
+        "doc_id": str(uuid.uuid4()),
         "chunk_text": "Seeded chunk text about the sprint plan.",
         "task_name": "Alpha Task",
         "task_description": "The first seeded task.",
@@ -242,7 +244,7 @@ def seed_write_shape(graph_driver: Any) -> dict[str, Any]:
         "orphan_name": "Gamma Task",
     }
     setup_cypher = """
-    CREATE (doc:Document {title: $doc_title})
+    CREATE (doc:Document {title: $doc_title, document_id: $doc_id})
     CREATE (chunk:Chunk {text: $chunk_text, index: 0})
     CREATE (chunk)-[:FROM_DOCUMENT]->(doc)
     CREATE (task:Task:__Entity__ {name: $task_name, description: $task_description})

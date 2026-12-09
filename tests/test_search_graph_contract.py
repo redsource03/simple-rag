@@ -55,6 +55,15 @@ class TestGeneratedQueryTargetsWriteShape:
     def test_query_matches_document_node_label(self, generated_query: str) -> None:
         assert f":{DEFAULT_DOCUMENT_NODE_LABEL}" in generated_query
 
+    def test_query_returns_document_id_alongside_document_title(self, generated_query: str) -> None:
+        """Issue #29: every result row carries the parent Document's
+        document_id next to document_title — the discovery handle future
+        tools (delete) match on. Pin the exact RETURN expression for both
+        fields, mirroring the entity_type pin: a substring check would
+        survive a renamed alias."""
+        assert "doc.document_id AS document_id," in generated_query
+        assert "doc.title AS document_title," in generated_query
+
     def test_query_traverses_entity_to_chunk_relationship(self, generated_query: str) -> None:
         assert f"-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->" in generated_query
 

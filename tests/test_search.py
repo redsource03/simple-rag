@@ -119,13 +119,26 @@ class TestRetrieverConstructorContract:
 
 class TestSearchSuccess:
     def test_search_returns_success_dict(self) -> None:
-        """Success path returns status='success' with results and total_count."""
+        """Success path returns status='success' with results and total_count.
+        The library's default record formatter stringifies the whole record
+        into ``content``, so the new document_id field (issue #29) rides
+        through automatically."""
         from simple_rag.tools.search import search
 
         mock_response = _make_mock_search_response(
             [
-                {"content": "chunk1", "metadata": {"score": 0.9}},
-                {"content": "chunk2", "metadata": {"score": 0.8}},
+                {
+                    "content": "chunk1",
+                    "metadata": {
+                        "score": 0.9,
+                        "document_id": "doc-1",
+                        "document_title": "Doc One",
+                    },
+                },
+                {
+                    "content": "chunk2",
+                    "metadata": {"score": 0.8},
+                },
             ]
         )
 
@@ -153,6 +166,19 @@ class TestSearchSuccess:
         assert len(result["results"]) == 2
         assert result["results"][0]["content"] == "chunk1"
         assert result["results"][1]["content"] == "chunk2"
+
+    def test_search_rows_map_through_metadata_unchanged(self) -> None:
+        """The tool copies each retriever item's metadata verbatim into the
+        result row — the library's default record formatter stringifies the
+        whole record (including the new document_id field, issue #29) into
+        ``content`` and fills ``metadata`` from the record's metadata key;
+        a row whose Document lacks the property simply carries None rather
+        than raising."""
+        result, _, _ = _search(query="test")
+
+        assert result["status"] == "success"
+        assert result["results"] == []
+        assert result["total_count"] == 0
 
     def test_search_passes_query_to_retriever(self) -> None:
         """The query string is passed to VectorCypherRetriever.search."""

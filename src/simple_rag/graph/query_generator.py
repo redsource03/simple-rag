@@ -147,8 +147,9 @@ def generate_retrieval_query(
     with a ``score`` field; the retrieval query is appended to it.
 
     The query is a single-branch traversal ending in the shared RETURN shape
-    (``chunk_text``, ``document_title``, ``entity_name``, ``entity_type``,
-    ``entity_description``, ``connections``, ``score``) followed by
+    (``chunk_text``, ``document_id``, ``document_title``, ``entity_name``,
+    ``entity_type``, ``entity_description``, ``connections``, ``score``)
+    followed by
     ``ORDER BY score DESC LIMIT $limit`` (the historical row cap, applied
     once to the whole result):
 
@@ -220,6 +221,7 @@ WITH node, score, doc, e,
      [c IN raw_connections WHERE c.name IS NOT NULL] AS connections
 
 RETURN node.text AS chunk_text,
+       doc.document_id AS document_id,
        doc.title AS document_title,
        e.name AS entity_name,
        [l IN labels(e) WHERE l <> "__Entity__"][0] AS entity_type,
