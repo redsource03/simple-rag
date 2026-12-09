@@ -7,4 +7,3 @@ Available tools:
     - search: Semantic vector search with graph traversal
     - list_schemas: List available predefined schemas
 """
-

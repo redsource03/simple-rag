@@ -160,10 +160,7 @@ class TestGeneratedQueryAgainstSeededGraph:
         # Minimal base query: bind the single seeded chunk as `node` with a
         # score, mirroring what db.index.vector.queryNodes produces.
         base_query = (
-            "MATCH (node:Chunk) "
-            "WITH node, 1.0 AS score "
-            "ORDER BY score DESC "
-            "LIMIT $top_k"
+            "MATCH (node:Chunk) " "WITH node, 1.0 AS score " "ORDER BY score DESC " "LIMIT $top_k"
         )
         composed = f"{base_query} {retrieval_query}"
 

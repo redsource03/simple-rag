@@ -41,16 +41,20 @@ def _search(**kwargs: Any) -> tuple[Any, MagicMock, MagicMock]:
     mock_retriever = MagicMock()
     mock_retriever.search = MagicMock(return_value=_make_mock_search_response([]))
 
-    with patch(
-        "simple_rag.tools.search._get_driver",
-        return_value=MagicMock(),
-    ), patch(
-        "simple_rag.tools.search._get_embedder",
-        return_value=MagicMock(),
-    ), patch(
-        "simple_rag.tools.search.VectorCypherRetriever",
-        return_value=mock_retriever,
-    ) as mock_class:
+    with (
+        patch(
+            "simple_rag.tools.search._get_driver",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "simple_rag.tools.search._get_embedder",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "simple_rag.tools.search.VectorCypherRetriever",
+            return_value=mock_retriever,
+        ) as mock_class,
+    ):
         result = asyncio.run(search(**kwargs))
 
     return result, mock_retriever, mock_class
@@ -118,23 +122,29 @@ class TestSearchSuccess:
         """Success path returns status='success' with results and total_count."""
         from simple_rag.tools.search import search
 
-        mock_response = _make_mock_search_response([
-            {"content": "chunk1", "metadata": {"score": 0.9}},
-            {"content": "chunk2", "metadata": {"score": 0.8}},
-        ])
+        mock_response = _make_mock_search_response(
+            [
+                {"content": "chunk1", "metadata": {"score": 0.9}},
+                {"content": "chunk2", "metadata": {"score": 0.8}},
+            ]
+        )
 
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(return_value=mock_response)
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
+        with (
+            patch(
+                "simple_rag.tools.search._get_driver",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "simple_rag.tools.search._get_embedder",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "simple_rag.tools.search.VectorCypherRetriever",
+                return_value=mock_retriever,
+            ),
         ):
             result = asyncio.run(search(query="test query"))
 
@@ -180,7 +190,7 @@ class TestPerSchemaQueryGeneration:
         _, _, mock_class = _search(query="test")
 
         query = _retriever_query(mock_class)
-        assert "RELATED_TO" in query
+        assert "IS_A|PART_OF|MENTIONS_TOPIC|RELATES_TO" in query
         assert "Concept" in query
 
     def test_query_targets_pipeline_write_shape(self) -> None:
@@ -293,15 +303,19 @@ class TestSearchError:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(side_effect=RuntimeError("Neo4j timeout"))
 
-        with patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
+        with (
+            patch(
+                "simple_rag.tools.search._get_driver",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "simple_rag.tools.search._get_embedder",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "simple_rag.tools.search.VectorCypherRetriever",
+                return_value=mock_retriever,
+            ),
         ):
             result = asyncio.run(search(query="test"))
 
@@ -329,15 +343,20 @@ class TestSearchError:
         mock_retriever = MagicMock()
         mock_retriever.search = MagicMock(side_effect=RuntimeError("Neo4j timeout"))
 
-        with caplog.at_level(logging.ERROR, logger="simple_rag.tools.search"), patch(
-            "simple_rag.tools.search._get_driver",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search._get_embedder",
-            return_value=MagicMock(),
-        ), patch(
-            "simple_rag.tools.search.VectorCypherRetriever",
-            return_value=mock_retriever,
+        with (
+            caplog.at_level(logging.ERROR, logger="simple_rag.tools.search"),
+            patch(
+                "simple_rag.tools.search._get_driver",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "simple_rag.tools.search._get_embedder",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "simple_rag.tools.search.VectorCypherRetriever",
+                return_value=mock_retriever,
+            ),
         ):
             asyncio.run(search(query="test", datasource_id="project-plan", max_hops=9))
 

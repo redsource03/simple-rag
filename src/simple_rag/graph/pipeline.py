@@ -4,7 +4,6 @@ Creates ``SimpleKGPipeline`` instances using the schema loader,
 LLM factory, and graph driver.
 """
 
-
 from neo4j_graphrag.components.text_splitters.fixed_size_splitter import FixedSizeSplitter
 from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
 

@@ -60,9 +60,11 @@ def indexed_labels_from_schemas() -> set[str]:
     """Deduplicated set of Node Type labels declared in schemas' ``indexes`` keys.
 
     Scans every schema in ``.agents/schemas/`` and collects the union of their
-    ``indexes`` declarations. Schema-level declarations are validated by
-    load_schema() (called by list_schemas), so a malformed ``indexes`` list
-    raises ValueError here and breaks startup loudly — never degrades silently.
+    ``indexes`` declarations. Schema validation is loud at the point of use:
+    a malformed schema raises SchemaValidationError from load_schema(), which
+    list_schemas() catches per file and skips with a warning naming the
+    schema id and the exact reason. One broken schema draft therefore never
+    breaks startup or hides the valid schemas.
     """
     indexed_labels: set[str] = set()
     for schema in list_schemas():
@@ -83,8 +85,13 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
     Notes:
         - Index naming: ``{label}_index`` in lowercase snake_case.
         - Chunk index is always created because Chunk nodes exist regardless of schema.
-        - Configuration mistakes (bad/missing ``indexes``) propagate loudly —
-          the server would boot unindexed and fail later at query time.
+        - Schema configuration mistakes (bad/missing ``indexes``, and every
+          other validation branch) fail loudly at the point of use in the
+          loader (SchemaValidationError). list_schemas() catches them per
+          file and skips the schema with a warning carrying the id and the
+          exact reason, so ensure_all_indexes() only ever sees valid schemas
+          and one broken draft can never take down startup or the index
+          surface.
         - Database-side failures (Neo4j unreachable, bad credentials, and
           server-side index-creation errors wrapped by neo4j-graphrag as
           ``Neo4jGraphRagError``) are caught and logged as warnings; the
@@ -94,10 +101,6 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
           Server-side query errors raised as ``Neo4jError`` (e.g. a Cypher
           failure on SHOW INDEXES) still propagate loudly.
         - Uses ``SHOW INDEXES`` to check existence (works across Neo4j 4.x/5.x).
-
-    Raises:
-        ValueError: If a discovered schema declares a missing or invalid
-            ``indexes`` list (entry not among the schema's node types).
     """
     neo4j_config = Neo4jConfig.from_env()
     provider_config = ProviderConfig.from_env()

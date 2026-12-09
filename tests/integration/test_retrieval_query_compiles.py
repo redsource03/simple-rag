@@ -62,8 +62,6 @@ class TestRetrievalQueryCompilesOnRealServer:
         retriever = VectorCypherRetriever(
             driver=graph_driver,
             index_name="chunk_index",
-            retrieval_query=generate_retrieval_query(
-                schema_vocabulary=compiled_vocabulary
-            ),
+            retrieval_query=generate_retrieval_query(schema_vocabulary=compiled_vocabulary),
         )
         assert retriever.retrieval_query.strip().endswith("LIMIT $limit")

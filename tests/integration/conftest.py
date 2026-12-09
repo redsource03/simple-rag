@@ -57,9 +57,7 @@ class Neo4jConnection:
         """
         from neo4j import GraphDatabase
 
-        return GraphDatabase.driver(
-            self.uri, auth=(self.username, self.password)
-        )
+        return GraphDatabase.driver(self.uri, auth=(self.username, self.password))
 
 
 def _docker_available() -> bool:

@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from simple_rag.schema_loader import SchemaValidationError
 from simple_rag.tools.add_document import _count_extraction
 
 # ---------------------------------------------------------------------------
@@ -156,7 +157,9 @@ class TestAddDocumentSuccess:
         assert result["title"] == "Test Doc"
 
     def test_add_document_calls_pipeline_with_content(self) -> None:
-        """Pipeline is called with the document content via run_async(text=...)."""
+        """Pipeline is called with the document content via run_async(text=...)
+        and the title via document_metadata, so the lexical graph writes the
+        title onto the Document node (the retrieval query reads doc.title)."""
         mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
@@ -167,7 +170,10 @@ class TestAddDocumentSuccess:
                 title="Hello",
             )
 
-        mock_pipeline.run_async.assert_awaited_once_with(text="Hello world")
+        mock_pipeline.run_async.assert_awaited_once_with(
+            text="Hello world",
+            document_metadata={"title": "Hello"},
+        )
 
     def test_add_document_default_tags_is_empty_list(self) -> None:
         """When tags is None, the result defaults to an empty list."""
@@ -270,9 +276,9 @@ class TestCountExtraction:
 
         assert counts["entities"] == 0
         assert "project-plan" in caplog.text
-        assert any(r.exc_info is not None for r in caplog.records), (
-            "expected the exception traceback to be logged"
-        )
+        assert any(
+            r.exc_info is not None for r in caplog.records
+        ), "expected the exception traceback to be logged"
 
     def test_extraction_store_accessor_walks_to_component_store(self) -> None:
         """The accessor is the single place the store walk is spelled out."""
@@ -306,6 +312,27 @@ class TestAddDocumentInvalidDatasource:
         assert result["status"] == "error"
         assert "nonexistent" in result["error"]
 
+    def test_add_document_broken_schema_returns_validation_error(self) -> None:
+        """A schema whose YAML fails validation raises SchemaValidationError
+        (a ValueError subclass) from the pipeline factory, and the tool's
+        existing ValueError handler surfaces the precise reason in the
+        error dict — no production change needed in the tool."""
+        with patch(
+            "simple_rag.tools.add_document._get_kg_pipeline",
+            side_effect=SchemaValidationError(
+                "Schema 'broken' failed validation: missing required key(s): " "['description']."
+            ),
+        ):
+            result = _run_add_document(
+                datasource_id="broken",
+                content="content",
+                title="Doc",
+            )
+
+        assert result["status"] == "error"
+        assert "failed validation" in result["error"]
+        assert "broken" in result["error"]
+
     def test_add_document_invalid_datasource_does_not_call_pipeline(self) -> None:
         """Pipeline should not be called when datasource_id is invalid."""
         with patch(
@@ -328,9 +355,7 @@ class TestAddDocumentPipelineError:
     def test_add_document_pipeline_exception_returns_error(self) -> None:
         """Pipeline errors are caught and returned as error dict."""
         mock_pipeline = MagicMock()
-        mock_pipeline.run_async = AsyncMock(
-            side_effect=RuntimeError("Neo4j connection failed")
-        )
+        mock_pipeline.run_async = AsyncMock(side_effect=RuntimeError("Neo4j connection failed"))
 
         with _patched_pipeline(mock_pipeline):
             result = _run_add_document(

@@ -18,7 +18,9 @@ from simple_rag.llm import factory
 # ---------------------------------------------------------------------------
 
 
-def _make_mock_provider(llm_provider: str = "openai", llm_model: str = "gpt-4", embedding_provider: str = "openai") -> MagicMock:
+def _make_mock_provider(
+    llm_provider: str = "openai", llm_model: str = "gpt-4", embedding_provider: str = "openai"
+) -> MagicMock:
     """Create a mock ProviderConfig with realistic defaults.
 
     Uses a plain MagicMock (no spec) so attribute access returns the

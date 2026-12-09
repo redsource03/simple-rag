@@ -93,15 +93,12 @@ def _count_extraction(
     try:
         # PipelineResult carries no component results; the component store
         # on the pipeline that produced it does (keyed "{run_id}:{stage}").
-        extracted = _extraction_store(pipeline).all().get(
-            f"{result.run_id}:{_EXTRACTOR_COMPONENT}"
-        )
+        extracted = _extraction_store(pipeline).all().get(f"{result.run_id}:{_EXTRACTOR_COMPONENT}")
         nodes = (extracted or {}).get("nodes") or []
         entity_nodes = [
             node
             for node in nodes
-            if (node.get("label") if isinstance(node, dict) else None)
-            not in _LEXICAL_NODE_LABELS
+            if (node.get("label") if isinstance(node, dict) else None) not in _LEXICAL_NODE_LABELS
         ]
         entities = len(entity_nodes)
         rels = (extracted or {}).get("relationships") or []
@@ -167,8 +164,16 @@ async def add_document(
         # _get_kg_pipeline validates datasource_id via schema_loader internally
         kg_pipeline = _get_kg_pipeline(datasource_id)
 
-        # Run the knowledge graph pipeline on the text
-        result = await kg_pipeline.run_async(text=content)
+        # Run the knowledge graph pipeline on the text. The title travels as
+        # document metadata so the library's lexical graph writes it onto the
+        # Document node (its create_document_node merges document metadata
+        # into the node properties) — the search tool's retrieval query reads
+        # doc.title back out, so without this every result row would carry
+        # document_title=None.
+        result = await kg_pipeline.run_async(
+            text=content,
+            document_metadata={"title": title},
+        )
 
         counts = _count_extraction(kg_pipeline, result, datasource_id)
 
@@ -197,6 +202,3 @@ async def add_document(
             "title": title,
             "error": str(exc),
         }
-
-
-

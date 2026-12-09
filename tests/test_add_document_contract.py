@@ -112,9 +112,7 @@ class TestStoreKeyFormatContract:
     def test_get_key_suffix_format(self) -> None:
         """Status keys append ``:{suffix}`` — the tool must not confuse them
         with component results (it only reads the bare component key)."""
-        assert ResultStore.get_key("run-42", "extractor", "status") == (
-            "run-42:extractor:status"
-        )
+        assert ResultStore.get_key("run-42", "extractor", "status") == ("run-42:extractor:status")
 
     def test_pipeline_result_carries_run_id_only(self) -> None:
         """``PipelineResult`` has ``run_id`` (and the final ``result``), but
@@ -197,9 +195,6 @@ class TestLexicalVocabularyContract:
         config = LexicalGraphConfig()
         assert config.document_node_label in _LEXICAL_NODE_LABELS
         assert config.chunk_node_label in _LEXICAL_NODE_LABELS
-        assert (
-            config.chunk_to_document_relationship_type
-            in _LEXICAL_RELATIONSHIP_TYPES
-        )
+        assert config.chunk_to_document_relationship_type in _LEXICAL_RELATIONSHIP_TYPES
         assert config.next_chunk_relationship_type in _LEXICAL_RELATIONSHIP_TYPES
         assert config.node_to_chunk_relationship_type in _LEXICAL_RELATIONSHIP_TYPES

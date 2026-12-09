@@ -199,8 +199,7 @@ class TestGetDriver:
 
 class TestEnsureAllIndexes:
     def test_index_name_for_label_is_snake_case(self) -> None:
-        """Multi-word labels convert CamelCase/spaces to real snake_case.
-        """
+        """Multi-word labels convert CamelCase/spaces to real snake_case."""
         assert driver._index_name_for_label("System") == "system_index"
         assert driver._index_name_for_label("ProjectPlan") == "project_plan_index"
         assert driver._index_name_for_label("Research Paper") == "research_paper_index"
@@ -416,9 +415,7 @@ class TestEnsureAllIndexes:
 
             MockCreateIndex.assert_not_called()
 
-    def test_ensure_all_indexes_reads_real_schemas_from_directory(
-        self, tmp_path: Path
-    ) -> None:
+    def test_ensure_all_indexes_reads_real_schemas_from_directory(self, tmp_path: Path) -> None:
         """ensure_all_indexes() reads real schema YAML from a temporary directory.
 
         The spec names this seam explicitly: behavior tests against a mocked
@@ -434,7 +431,8 @@ class TestEnsureAllIndexes:
             "  - Alpha\n"
             "relationship_types:\n"
             "  - RELATES_TO\n"
-            "patterns: {}\n"
+            "patterns:\n"
+            "  - [Alpha, RELATES_TO, Alpha]\n"
             "indexes:\n"
             "  - Alpha\n"
         )
@@ -445,7 +443,8 @@ class TestEnsureAllIndexes:
             "  - Beta\n"
             "relationship_types:\n"
             "  - RELATES_TO\n"
-            "patterns: {}\n"
+            "patterns:\n"
+            "  - [Alpha, RELATES_TO, Beta]\n"
             "indexes:\n"
             "  - Alpha\n"
             "  - Beta\n"

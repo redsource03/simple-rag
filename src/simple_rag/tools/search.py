@@ -65,15 +65,6 @@ def _resolve_vocabulary(datasource_id: Optional[str]) -> SchemaVocabulary:
         raise ValueError(
             f"Schema '{schema_id}' not found or invalid; cannot generate a retrieval query."
         )
-    # A bare-string vocabulary would splinter into single characters under
-    # list(); reject it here so the failure is a clear schema error.
-    for key in ("node_types", "relationship_types"):
-        value = schema.get(key)
-        if not isinstance(value, list):
-            raise ValueError(
-                f"Schema '{schema_id}' has invalid {key}: expected a list of "
-                f"identifier strings, got {value!r}."
-            )
     return SchemaVocabulary(
         node_types=list(schema["node_types"]),
         relationship_types=list(schema["relationship_types"]),
@@ -191,4 +182,3 @@ async def search(
             "total_count": 0,
             "error": str(exc),
         }
-

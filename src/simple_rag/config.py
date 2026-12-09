@@ -56,27 +56,49 @@ class ProviderConfig:
 
     # --- LLM settings ---
     llm_provider: str = field(default_factory=lambda: os.getenv("LLM_PROVIDER", "ollama"))
-    llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "mdq100/qwen3.5-coder:35b"))
-    llm_base_url: str = field(default_factory=lambda: os.getenv("LLM_BASE_URL", "http://paulcab-ms-7d75:11434"))
+    llm_model: str = field(
+        default_factory=lambda: os.getenv("LLM_MODEL", "mdq100/qwen3.5-coder:35b")
+    )
+    llm_base_url: str = field(
+        default_factory=lambda: os.getenv("LLM_BASE_URL", "http://paulcab-ms-7d75:11434")
+    )
     llm_api_key: str = field(default_factory=lambda: os.getenv("LLM_API_KEY", "change_me"))
     llm_max_tokens: int = field(default_factory=lambda: int(os.getenv("LLM_MAX_TOKENS", "4096")))
-    llm_temperature: float = field(default_factory=lambda: float(os.getenv("LLM_TEMPERATURE", "0.0")))
+    llm_temperature: float = field(
+        default_factory=lambda: float(os.getenv("LLM_TEMPERATURE", "0.0"))
+    )
 
     # --- Embedding settings ---
-    embedding_provider: str = field(default_factory=lambda: os.getenv("EMBEDDING_PROVIDER", "ollama"))
-    embedding_model: str = field(default_factory=lambda: os.getenv("EMBEDDING_MODEL", "qwen3-embedding-cpu"))
-    embedding_base_url: str = field(default_factory=lambda: os.getenv("EMBEDDING_BASE_URL", "http://paulcab-ms-7d75:11434"))
-    embedding_api_key: str = field(default_factory=lambda: os.getenv("EMBEDDING_API_KEY", "change_me"))
-    embedding_dimension: int = field(default_factory=lambda: int(os.getenv("EMBEDDING_DIMENSION", "2560")))
+    embedding_provider: str = field(
+        default_factory=lambda: os.getenv("EMBEDDING_PROVIDER", "ollama")
+    )
+    embedding_model: str = field(
+        default_factory=lambda: os.getenv("EMBEDDING_MODEL", "qwen3-embedding-cpu")
+    )
+    embedding_base_url: str = field(
+        default_factory=lambda: os.getenv("EMBEDDING_BASE_URL", "http://paulcab-ms-7d75:11434")
+    )
+    embedding_api_key: str = field(
+        default_factory=lambda: os.getenv("EMBEDDING_API_KEY", "change_me")
+    )
+    embedding_dimension: int = field(
+        default_factory=lambda: int(os.getenv("EMBEDDING_DIMENSION", "2560"))
+    )
 
     # --- Provider-specific fields ---
     openai_base_url: str = field(default_factory=lambda: os.getenv("OPENAI_BASE_URL", ""))
     openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
-    ollama_base_url: str = field(default_factory=lambda: os.getenv("OLLAMA_BASE_URL", "http://paulcab-ms-7d75:11434"))
+    ollama_base_url: str = field(
+        default_factory=lambda: os.getenv("OLLAMA_BASE_URL", "http://paulcab-ms-7d75:11434")
+    )
     ollama_api_key: str = field(default_factory=lambda: os.getenv("OLLAMA_API_KEY", "change_me"))
-    ollama_max_concurrency: int = field(default_factory=lambda: int(os.getenv("OLLAMA_MAX_CONCURRENCY", "1")))
+    ollama_max_concurrency: int = field(
+        default_factory=lambda: int(os.getenv("OLLAMA_MAX_CONCURRENCY", "1"))
+    )
     ollama_num_ctx: int = field(default_factory=lambda: int(os.getenv("OLLAMA_CTX", "32768")))
-    ollama_num_keep_alive: str = field(default_factory=lambda: os.getenv("OLLAMA_NUM_KEEP_ALIVE", "30m"))
+    ollama_num_keep_alive: str = field(
+        default_factory=lambda: os.getenv("OLLAMA_NUM_KEEP_ALIVE", "30m")
+    )
 
     @classmethod
     def from_env(cls) -> "ProviderConfig":
@@ -102,11 +124,17 @@ class MCPConfig:
 
     # Server settings
     server_name: str = field(default_factory=lambda: "simple-rag MCP Server")
-    server_description: str = field(default_factory=lambda: "MCP server for personal knowledge management with Neo4j vector store")
+    server_description: str = field(
+        default_factory=lambda: "MCP server for personal knowledge management with Neo4j vector store"
+    )
 
     # Connection settings
-    max_connections: int = field(default_factory=lambda: int(os.getenv("MCP_MAX_CONNECTIONS", "100")))
-    keep_alive_timeout: int = field(default_factory=lambda: int(os.getenv("MCP_KEEP_ALIVE_TIMEOUT", "60")))
+    max_connections: int = field(
+        default_factory=lambda: int(os.getenv("MCP_MAX_CONNECTIONS", "100"))
+    )
+    keep_alive_timeout: int = field(
+        default_factory=lambda: int(os.getenv("MCP_KEEP_ALIVE_TIMEOUT", "60"))
+    )
 
     @classmethod
     def from_env(cls) -> "MCPConfig":

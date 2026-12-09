@@ -1,19 +1,24 @@
 """Tests for simple_rag.schema_loader module.
 
 Covers:
-- load_schema() success / failure / missing datasource
-- list_schemas() discovery
+- load_schema() success / loud validation failures / missing datasource
+- list_schemas() discovery with per-file skip-plus-warning on bad YAML
 - build_pipeline_config() output shape
 - Schema loader validates 'indexes' key (required, must be in node_types)
 - Schema loader uses temp directory with test YAML files (no real filesystem dependency)
+
+The loader fails loudly: every schema file it cannot accept raises
+SchemaValidationError carrying the schema id and the precise reason.
 """
 
+import logging
 import tempfile
 from pathlib import Path
 
 import pytest
 import yaml
 from simple_rag import schema_loader
+from simple_rag.schema_loader import SchemaValidationError
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -40,15 +45,28 @@ def _write_schema(
     ``required_keys=False`` drops ``patterns`` and ``relationship_types``
     for missing-required-key tests.
     """
+    path = schemas_dir / f"{name}.yaml"
     data: dict = {"node_types": node_types, "description": description}
     if not omit_indexes:
         data["indexes"] = indexes
     if required_keys:
-        data["relationship_types"] = relationship_types or []
-        data["patterns"] = patterns or []
-    path = schemas_dir / f"{name}.yaml"
+        data["relationship_types"] = relationship_types or ["RELATES_TO"]
+        data["patterns"] = patterns or [[node_types[0], "RELATES_TO", node_types[0]]]
     path.write_text(yaml.dump(data, default_flow_style=False))
     return path
+
+
+def _bad_schema(
+    schemas_dir: Path,
+    name: str,
+    data: dict,
+    match: str,
+) -> None:
+    """Write *data* as schema *name* and assert load_schema raises
+    SchemaValidationError whose message matches *match*."""
+    (schemas_dir / f"{name}.yaml").write_text(yaml.dump(data, default_flow_style=False))
+    with pytest.raises(SchemaValidationError, match=match):
+        schema_loader.load_schema(name, schemas_dir=str(schemas_dir))
 
 
 def _write_test_schemas(tmpdir: str) -> str:
@@ -121,54 +139,186 @@ class TestLoadSchema:
         assert result is None
 
     def test_load_schema_missing_required_keys(self) -> None:
-        """A YAML file with missing required keys returns None (pre-existing
-        skip semantics; loud failures are scoped to the spec'd 'indexes'
-        validation)."""
+        """A YAML file with missing required keys raises SchemaValidationError
+        naming the missing key(s) — loud failures for every bad branch."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
         _write_schema(bad_dir, "broken", node_types=["X"], required_keys=False)
-        result = schema_loader.load_schema("broken", schemas_dir=str(bad_dir))
-        assert result is None
+        with pytest.raises(SchemaValidationError, match=r"broken'.*failed validation"):
+            schema_loader.load_schema("broken", schemas_dir=str(bad_dir))
+        with pytest.raises(SchemaValidationError, match="missing required key"):
+            schema_loader.load_schema("broken", schemas_dir=str(bad_dir))
 
     def test_load_schema_invalid_yaml(self) -> None:
-        """Unparseable YAML keeps the loader's pre-existing skip semantics
-        (returns None); loud failures are scoped to the 'indexes' validation
-        the spec mandates."""
+        """Unparseable YAML raises SchemaValidationError carrying the parse
+        reason instead of silently returning None."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
         (bad_dir / "invalid.yaml").write_text("node_types:\t[X\n  broken: : :\n")
-        result = schema_loader.load_schema("invalid", schemas_dir=str(bad_dir))
-        assert result is None
+        with pytest.raises(SchemaValidationError, match="YAML could not be parsed"):
+            schema_loader.load_schema("invalid", schemas_dir=str(bad_dir))
+
+    def test_load_schema_top_level_not_a_mapping(self) -> None:
+        """A YAML file whose top level is a list raises SchemaValidationError."""
+        bad_dir = Path(self._schemas_dir) / "bad"
+        bad_dir.mkdir()
+        (bad_dir / "list.yaml").write_text("- one\n- two\n")
+        with pytest.raises(SchemaValidationError, match="must be a mapping"):
+            schema_loader.load_schema("list", schemas_dir=str(bad_dir))
+
+    def test_load_schema_empty_node_types(self) -> None:
+        """A schema with empty node_types is rejected at load time."""
+        bad_dir = Path(self._schemas_dir) / "bad"
+        bad_dir.mkdir()
+        _bad_schema(
+            bad_dir,
+            "empty_nodes",
+            {
+                "node_types": [],
+                "indexes": [],
+                "relationship_types": ["RELATES_TO"],
+                "patterns": [],
+                "description": "Empty node types",
+            },
+            match="'node_types' is required",
+        )
+
+    def test_load_schema_empty_relationship_types(self) -> None:
+        """A schema with empty relationship_types is rejected at load time."""
+        bad_dir = Path(self._schemas_dir) / "bad"
+        bad_dir.mkdir()
+        _bad_schema(
+            bad_dir,
+            "empty_rels",
+            {
+                "node_types": ["X"],
+                "indexes": ["X"],
+                "relationship_types": [],
+                "patterns": [["X", "RELATES_TO", "X"]],
+                "description": "Empty relationship types",
+            },
+            match="'relationship_types' is required",
+        )
+
+    def test_load_schema_empty_patterns(self) -> None:
+        """A schema with empty patterns is rejected at load time."""
+        bad_dir = Path(self._schemas_dir) / "bad"
+        bad_dir.mkdir()
+        _bad_schema(
+            bad_dir,
+            "empty_patterns",
+            {
+                "node_types": ["X"],
+                "indexes": ["X"],
+                "relationship_types": ["RELATES_TO"],
+                "patterns": [],
+                "description": "No patterns",
+            },
+            match="'patterns' is required",
+        )
+
+    def test_load_schema_pattern_not_three_element_list(self) -> None:
+        """A pattern that is not a three-element list of strings is rejected
+        with a structural message."""
+        bad_dir = Path(self._schemas_dir) / "bad"
+        bad_dir.mkdir()
+        _bad_schema(
+            bad_dir,
+            "short_pattern",
+            {
+                "node_types": ["X", "Y"],
+                "indexes": ["X"],
+                "relationship_types": ["RELATES_TO"],
+                "patterns": [["X", "RELATES_TO"]],
+                "description": "Two-element pattern",
+            },
+            match="three-element list of strings",
+        )
+
+    def test_load_schema_pattern_undeclared_node_type(self) -> None:
+        """A pattern endpoint that is not a declared node type is rejected."""
+        bad_dir = Path(self._schemas_dir) / "bad"
+        bad_dir.mkdir()
+        _write_schema(
+            bad_dir,
+            "foreign_endpoint",
+            node_types=["X", "Y"],
+            relationship_types=["RELATES_TO"],
+            patterns=[["X", "RELATES_TO", "Z"]],
+        )
+        with pytest.raises(SchemaValidationError, match="undeclared node type 'Z'"):
+            schema_loader.load_schema("foreign_endpoint", schemas_dir=str(bad_dir))
+
+    def test_load_schema_pattern_undeclared_relationship_type(self) -> None:
+        """A pattern whose middle element is not a declared relationship
+        type is rejected."""
+        bad_dir = Path(self._schemas_dir) / "bad"
+        bad_dir.mkdir()
+        _write_schema(
+            bad_dir,
+            "foreign_rel",
+            node_types=["X"],
+            relationship_types=["RELATES_TO"],
+            patterns=[["X", "DEPENDS_ON", "X"]],
+        )
+        with pytest.raises(
+            SchemaValidationError, match="undeclared relationship type 'DEPENDS_ON'"
+        ):
+            schema_loader.load_schema("foreign_rel", schemas_dir=str(bad_dir))
 
     def test_load_schema_missing_indexes_key(self) -> None:
-        """A schema without 'indexes' key raises ValueError."""
+        """A schema without 'indexes' key raises SchemaValidationError."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
         _write_schema(bad_dir, "no_indexes", node_types=["X", "Y"], omit_indexes=True)
-        with pytest.raises(ValueError, match="missing or has invalid 'indexes' key"):
+        with pytest.raises(SchemaValidationError, match="missing or has invalid 'indexes' key"):
             schema_loader.load_schema("no_indexes", schemas_dir=str(bad_dir))
 
     def test_load_schema_indexes_not_list(self) -> None:
-        """A schema with non-list 'indexes' raises ValueError."""
+        """A schema with non-list 'indexes' raises SchemaValidationError."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
         _write_schema(bad_dir, "bad_indexes", node_types=["X"], indexes="X")
-        with pytest.raises(ValueError, match="missing or has invalid 'indexes' key"):
+        with pytest.raises(SchemaValidationError, match="missing or has invalid 'indexes' key"):
             schema_loader.load_schema("bad_indexes", schemas_dir=str(bad_dir))
 
     def test_load_schema_index_not_in_node_types(self) -> None:
-        """A schema with 'indexes' entry not in node_types raises ValueError."""
+        """A schema with 'indexes' entry not in node_types raises
+        SchemaValidationError."""
         bad_dir = Path(self._schemas_dir) / "bad"
         bad_dir.mkdir()
         _write_schema(bad_dir, "foreign_index", node_types=["X", "Y"], indexes=["Z"])
-        with pytest.raises(ValueError, match="has invalid index entry 'Z'"):
+        with pytest.raises(SchemaValidationError, match="invalid index entry 'Z'"):
             schema_loader.load_schema("foreign_index", schemas_dir=str(bad_dir))
+
+    def test_load_schema_validation_error_is_value_error(self) -> None:
+        """SchemaValidationError is a ValueError subclass so existing
+        except-ValueError handlers keep catching it."""
+        assert issubclass(SchemaValidationError, ValueError)
+
+    def test_load_schema_error_message_prefix_is_uniform(self) -> None:
+        """Every validation failure message names the schema id and
+        'failed validation'."""
+        bad_dir = Path(self._schemas_dir) / "bad"
+        bad_dir.mkdir()
+        _write_schema(bad_dir, "bad_indexes", node_types=["X"], indexes="X")
+        with pytest.raises(
+            SchemaValidationError, match=r"^Schema 'bad_indexes' failed validation: "
+        ):
+            schema_loader.load_schema("bad_indexes", schemas_dir=str(bad_dir))
 
     def test_load_schema_valid_indexes(self) -> None:
         """A schema with valid 'indexes' list parses correctly."""
         good_dir = Path(self._schemas_dir) / "good"
         good_dir.mkdir()
-        _write_schema(good_dir, "good", node_types=["A", "B", "C"], indexes=["A", "C"])
+        _write_schema(
+            good_dir,
+            "good",
+            node_types=["A", "B", "C"],
+            indexes=["A", "C"],
+            relationship_types=["RELATES_TO"],
+            patterns=[["A", "RELATES_TO", "B"]],
+        )
         result = schema_loader.load_schema("good", schemas_dir=str(good_dir))
         assert result is not None
         assert result["indexes"] == ["A", "C"]
@@ -213,18 +363,24 @@ class TestListSchemas:
         ids = [s["id"] for s in schemas]
         assert "readme" not in ids
 
-    def test_list_schemas_propagates_validation_error(self) -> None:
-        """A schema with invalid 'indexes' (ValueError from load_schema)
-        propagates the error — config errors must fail loudly, not be
-        silently skipped."""
+    def test_list_schemas_skips_invalid_schema_with_warning(self, caplog) -> None:
+        """A schema whose YAML fails validation is skipped with a warning
+        carrying the schema id and the exact reason; the valid schemas keep
+        listing."""
         _write_schema(
             Path(self._schemas_dir),
             "bad",
             node_types=["X", "Y"],
             indexes=["Z"],
         )
-        with pytest.raises(ValueError, match="has invalid index entry 'Z'"):
-            schema_loader.list_schemas(schemas_dir=self._schemas_dir)
+        with caplog.at_level(logging.WARNING, logger="simple_rag.schema_loader"):
+            schemas = schema_loader.list_schemas(schemas_dir=self._schemas_dir)
+        ids = [s["id"] for s in schemas]
+        assert "bad" not in ids
+        assert "tech-architecture" in ids
+        assert "research-paper" in ids
+        warning_messages = [r.message for r in caplog.records if r.levelno >= logging.WARNING]
+        assert any("bad" in m and "failed validation" in m for m in warning_messages)
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +397,9 @@ class TestBuildPipelineConfig:
         self._tmpdir.cleanup()
 
     def test_build_pipeline_config_success(self) -> None:
-        config = schema_loader.build_pipeline_config("tech-architecture", schemas_dir=self._schemas_dir)
+        config = schema_loader.build_pipeline_config(
+            "tech-architecture", schemas_dir=self._schemas_dir
+        )
         assert isinstance(config, dict)
         assert config["node_types"] == ["System", "Component", "Interface"]
         assert config["relationship_types"] == ["DEPENDS_ON", "PROXIES_TO"]
@@ -255,7 +413,9 @@ class TestBuildPipelineConfig:
             assert "nonexistent" in str(exc)
 
     def test_build_pipeline_config_output_shape(self) -> None:
-        config = schema_loader.build_pipeline_config("tech-architecture", schemas_dir=self._schemas_dir)
+        config = schema_loader.build_pipeline_config(
+            "tech-architecture", schemas_dir=self._schemas_dir
+        )
         assert set(config.keys()) == {"node_types", "relationship_types", "patterns"}
 
 
