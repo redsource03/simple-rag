@@ -180,7 +180,7 @@ class TestPerSchemaQueryGeneration:
         _, _, mock_class = _search(query="test")
 
         query = _retriever_query(mock_class)
-        assert "RELATED_TO" in query
+        assert "IS_A|PART_OF|MENTIONS_TOPIC|RELATES_TO" in query
         assert "Concept" in query
 
     def test_query_targets_pipeline_write_shape(self) -> None:

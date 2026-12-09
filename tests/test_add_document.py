@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from simple_rag.schema_loader import SchemaValidationError
 from simple_rag.tools.add_document import _count_extraction
 
 # ---------------------------------------------------------------------------
@@ -305,6 +306,28 @@ class TestAddDocumentInvalidDatasource:
 
         assert result["status"] == "error"
         assert "nonexistent" in result["error"]
+
+    def test_add_document_broken_schema_returns_validation_error(self) -> None:
+        """A schema whose YAML fails validation raises SchemaValidationError
+        (a ValueError subclass) from the pipeline factory, and the tool's
+        existing ValueError handler surfaces the precise reason in the
+        error dict — no production change needed in the tool."""
+        with patch(
+            "simple_rag.tools.add_document._get_kg_pipeline",
+            side_effect=SchemaValidationError(
+                "Schema 'broken' failed validation: missing required key(s): "
+                "['description']."
+            ),
+        ):
+            result = _run_add_document(
+                datasource_id="broken",
+                content="content",
+                title="Doc",
+            )
+
+        assert result["status"] == "error"
+        assert "failed validation" in result["error"]
+        assert "broken" in result["error"]
 
     def test_add_document_invalid_datasource_does_not_call_pipeline(self) -> None:
         """Pipeline should not be called when datasource_id is invalid."""
