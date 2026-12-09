@@ -70,8 +70,9 @@ sees valid schemas. What changes is that one broken schema draft YAML in
 listing, startup index assurance) for every other domain. Rationale: the
 project's "failures loud rather than silent" criterion is about diagnosability,
 and a per-file skip with the precise reason logged is louder than a silent
-vanish or a dead server. See the issue #25 adjudication in
-`docs/feature-adjudication-2026-12-09.md` (Feature 3, "schema doctor").
+vanish or a dead server. The adjudication that produced this scope is
+issue #25 on GitHub (redsource03/simple-rag); no separate adjudication
+document is committed in this repo.
 
 ## Alternatives Considered
 

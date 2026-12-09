@@ -5,7 +5,6 @@ Covers:
  - Per-schema variation (vocabularies differ → queries differ)
  - max_hops clamping to [MIN_HOPS, MAX_HOPS]
  - Identifier validation failures (injection-resistant)
- - Empty-vocabulary rejection
  - entity_types validation, warning-and-passthrough for unknown labels
  - Neighbor restriction to schema node types (Spec: single-branch traversal)
 
@@ -156,18 +155,6 @@ class TestIdentifierValidation:
         list(); it must be rejected, not traversed as single-char labels."""
         vocab = SchemaVocabulary(node_types="Task", relationship_types=["CONTAINS"])
         with pytest.raises(QueryGenerationError, match="bare string"):
-            generate_retrieval_query(schema_vocabulary=vocab)
-
-
-class TestEmptyVocabulary:
-    def test_empty_node_types_rejected(self) -> None:
-        vocab = SchemaVocabulary(node_types=[], relationship_types=["CONTAINS"])
-        with pytest.raises(QueryGenerationError, match="node_types"):
-            generate_retrieval_query(schema_vocabulary=vocab)
-
-    def test_empty_relationship_types_rejected(self) -> None:
-        vocab = SchemaVocabulary(node_types=["Task"], relationship_types=[])
-        with pytest.raises(QueryGenerationError, match="relationship_types"):
             generate_retrieval_query(schema_vocabulary=vocab)
 
 

@@ -81,21 +81,15 @@ def _validate_identifier(token: str, kind: str) -> str:
 def _validate_identifiers(vocabulary: SchemaVocabulary) -> SchemaVocabulary:
     """Validate every token in the vocabulary.
 
+    Emptiness is not checked here: schema loading (the single choke point
+    every caller passes through) already rejects empty node/relationship
+    types, so this check exists in exactly one place — the loader.
+
     Raises:
-        QueryGenerationError: If either vocabulary list is empty, is a scalar
-            (a bare string, which would splinter into characters), contains a
+        QueryGenerationError: If either vocabulary list is a scalar (a bare
+            string, which would splinter into characters), contains a
             non-string token, or any token fails identifier validation.
     """
-    if not vocabulary.node_types:
-        raise QueryGenerationError(
-            "Schema vocabulary has empty node_types; a schema with no node "
-            "types cannot produce a meaningful retrieval query."
-        )
-    if not vocabulary.relationship_types:
-        raise QueryGenerationError(
-            "Schema vocabulary has empty relationship_types; a schema with no "
-            "relationship types cannot produce a meaningful retrieval query."
-        )
     for tokens, kind in (
         (vocabulary.node_types, "node_type"),
         (vocabulary.relationship_types, "relationship_type"),
@@ -190,8 +184,9 @@ def generate_retrieval_query(
         The retrieval_query string for VectorCypherRetriever.
 
     Raises:
-        QueryGenerationError: If the vocabulary is empty or any token
-            (vocabulary or entity_types) is not a valid Cypher identifier.
+        QueryGenerationError: If any token (vocabulary or entity_types) is
+            not a valid Cypher identifier. Empty vocabularies are rejected
+            at schema-load time, before this point.
     """
     vocabulary = _validate_identifiers(schema_vocabulary)
     safe_hops = effective_max_hops(max_hops)
