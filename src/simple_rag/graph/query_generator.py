@@ -149,9 +149,8 @@ def generate_retrieval_query(
     The query is a single-branch traversal ending in the shared RETURN shape
     (``chunk_text``, ``document_id``, ``document_title``, ``entity_name``,
     ``entity_type``, ``entity_description``, ``connections``, ``score``)
-    followed by
-    ``ORDER BY score DESC LIMIT $limit`` (the historical row cap, applied
-    once to the whole result):
+    followed by ``ORDER BY score DESC LIMIT $limit`` (the historical row cap,
+    applied once to the whole result):
 
       * the parent Document via ``(node)-[:FROM_DOCUMENT]->(doc)``,
       * the entities attached to the matched chunk via

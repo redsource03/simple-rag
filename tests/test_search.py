@@ -167,18 +167,45 @@ class TestSearchSuccess:
         assert result["results"][0]["content"] == "chunk1"
         assert result["results"][1]["content"] == "chunk2"
 
-    def test_search_rows_map_through_metadata_unchanged(self) -> None:
+    def test_search_rows_copy_metadata_verbatim(self) -> None:
         """The tool copies each retriever item's metadata verbatim into the
-        result row — the library's default record formatter stringifies the
-        whole record (including the new document_id field, issue #29) into
-        ``content`` and fills ``metadata`` from the record's metadata key;
-        a row whose Document lacks the property simply carries None rather
-        than raising."""
-        result, _, _ = _search(query="test")
+        result row, including the new document_id field (issue #29); a row
+        whose metadata is missing simply maps to an empty dict."""
+        from simple_rag.tools.search import search
+
+        first_item = MagicMock()
+        first_item.content = "chunk1"
+        first_item.metadata = {"score": 0.9, "document_id": "doc-1"}
+        second_item = MagicMock()
+        second_item.content = "chunk2"
+        second_item.metadata = None
+        mock_response = MagicMock()
+        mock_response.items = [first_item, second_item]
+
+        mock_retriever = MagicMock()
+        mock_retriever.search = MagicMock(return_value=mock_response)
+
+        with (
+            patch(
+                "simple_rag.tools.search._get_driver",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "simple_rag.tools.search._get_embedder",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "simple_rag.tools.search.VectorCypherRetriever",
+                return_value=mock_retriever,
+            ),
+        ):
+            result = asyncio.run(search(query="test"))
 
         assert result["status"] == "success"
-        assert result["results"] == []
-        assert result["total_count"] == 0
+        assert result["results"] == [
+            {"content": "chunk1", "metadata": {"score": 0.9, "document_id": "doc-1"}},
+            {"content": "chunk2", "metadata": {}},
+        ]
 
     def test_search_passes_query_to_retriever(self) -> None:
         """The query string is passed to VectorCypherRetriever.search."""
