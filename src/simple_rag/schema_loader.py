@@ -35,7 +35,6 @@ _DEFAULT_SCHEMAS_DIR = (
     else Path(__file__).resolve().parents[2] / ".agents" / "schemas"
 )
 
-# Keys every schema YAML must declare; 'indexes' is validated separately below.
 _REQUIRED_KEYS = {"node_types", "relationship_types", "patterns", "description"}
 
 

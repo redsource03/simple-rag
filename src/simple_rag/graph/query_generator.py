@@ -81,10 +81,6 @@ def _validate_identifier(token: str, kind: str) -> str:
 def _validate_identifiers(vocabulary: SchemaVocabulary) -> SchemaVocabulary:
     """Validate every token in the vocabulary.
 
-    Emptiness is not checked here: schema loading (the single choke point
-    every caller passes through) already rejects empty node/relationship
-    types, so this check exists in exactly one place — the loader.
-
     Raises:
         QueryGenerationError: If either vocabulary list is a scalar (a bare
             string, which would splinter into characters), contains a

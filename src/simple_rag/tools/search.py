@@ -65,9 +65,6 @@ def _resolve_vocabulary(datasource_id: Optional[str]) -> SchemaVocabulary:
         raise ValueError(
             f"Schema '{schema_id}' not found or invalid; cannot generate a retrieval query."
         )
-    # No vocabulary re-checks here: load_schema (the single choke point)
-    # guarantees node_types and relationship_types are non-empty lists of
-    # strings, so this loader output is used as-is.
     return SchemaVocabulary(
         node_types=list(schema["node_types"]),
         relationship_types=list(schema["relationship_types"]),

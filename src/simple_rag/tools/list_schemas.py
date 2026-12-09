@@ -57,10 +57,6 @@ async def list_schemas() -> dict[str, Any]:
         }
 
     except Exception as exc:
-        # Failure must be observable, not just returned: log with the
-        # traceback so a broken listing (e.g. an unreadable schemas
-        # directory) is diagnosable from the server's stderr like the
-        # search and add_document tools' failures are.
         logger.exception("list_schemas failed")
         return {
             "status": "error",
