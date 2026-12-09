@@ -1,7 +1,7 @@
 """Integration tests for the generated retrieval query on the real server.
 
-Carried over from the old NEO4J_TEST_URI compile guard (which ADR 0002
-superseded): the bug hunt on issue #17 found the generated tail does not
+Carried over from the old NEO4J_TEST_URI compile guard: 
+the bug hunt on issue #17 found the generated tail does not
 compile when appended to the vector-search base query (CALL subquery + UNION
 scoping on Neo4j 5.x). These tests keep that guard alive against the real
 server — now the testcontainer, so no manual server setup is needed:

@@ -1,6 +1,6 @@
 # Schema: Default
 # Use for: any document without a specific schema — generic concepts and relations.
-# Generic typed vocabulary around the shared Concept hub. See ADR 0004.
+# Generic typed vocabulary around the shared Concept hub.
 node_types:
   - Concept
   - Person
@@ -27,4 +27,4 @@ description: >
   schema so its vector index is shared across both. Person, Organization, and
   Event are generic entity classes; RELATES_TO is a constrained fallback for
   same-domain associations, allowed only between Concepts and between Events
-  and Concepts. See ADR 0004.
+  and Concepts.

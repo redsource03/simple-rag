@@ -55,7 +55,6 @@ Out of scope (unless the owner says otherwise): multi-tenant SaaS features, GUI 
 | research-paper | Academic/research document knowledge | Concept (shared index with default) |
 | tech-architecture | Technical architecture knowledge | (see YAML) |
 
-Schemas declare their own vector indexes (ADR 0003); schemas sharing a node label share one index. Chunk index is always ensured unconditionally.
 
 ### Infrastructure & operations
 
@@ -73,7 +72,7 @@ As of December 2026 (version 0.1.0, first commit 2026-11-19):
 - **163 test functions** across three tiers: unit (no infrastructure), integration (ephemeral Neo4j via testcontainers, one per session, skip cleanly without Docker), and LLM-gated (real Ollama calls, opt-in via SIMPLE_RAG_TEST_LLM=1, fail loudly when enabled but unreachable).
 - **Contract tests** pin the graph write shape and the library's extraction-store access seam against neo4j-graphrag, so upstream changes break tests instead of production.
 - **4 schemas**, **3 MCP tools**, **4 architecture decision records** (docs/adr/: integration test strategy, schema-declared vector indexes, default schema typed vocabulary; plus the predefined-schemas ADR referenced in README).
-- Toolchain: ruff, black (line length 100), mypy strict, pytest with asyncio; single entry point `poetry run pytest`.
+- Toolchain: black (line length 100), pytest with asyncio; single entry point `poetry run pytest`.
 - Issue tracker: GitHub issues on redsource03/simple-rag; specs and workflow documented in docs/agents/.
 
 ## How Agents Should Use This Document
