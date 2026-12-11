@@ -8,14 +8,22 @@ stored on the Document node as a property) and entity/relationship counts
 on success, or an error dict on failure. The counts are read from the
 extraction stage's result as stored in the pipeline's component store — the
 library's PipelineResult itself carries only the resolver's counts.
+
+A post-ingestion detection query then finds the just-ingested document's
+chunks that produced zero entities (extraction failed silently under the
+library's ``on_error="IGNORE"`` and an empty graph was substituted) and
+reports them in the success response as ``failed_chunks``, so callers can
+tell a clean ingest from a partial one.
 """
 
 import logging
 import uuid
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from fastmcp import FastMCP
 
+from simple_rag.config import Neo4jConfig
+from simple_rag.graph.driver import _get_driver
 from simple_rag.graph.pipeline import _get_kg_pipeline
 
 logger = logging.getLogger(__name__)
@@ -37,6 +45,82 @@ _mcp_server: Optional[FastMCP] = None
 _EXTRACTOR_COMPONENT = "extractor"
 _LEXICAL_NODE_LABELS = frozenset({"Document", "Chunk"})
 _LEXICAL_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK"})
+
+_CHUNK_LABEL = "Chunk"
+_DOCUMENT_LABEL = "Document"
+_CHUNK_TEXT_PROPERTY = "text"
+_CHUNK_INDEX_PROPERTY = "index"
+
+_TEXT_PREVIEW_LIMIT = 200
+
+_DETECTION_QUERY = """
+MATCH (d:Document {document_id: $document_id})<-[:FROM_DOCUMENT]-(c:Chunk)
+RETURN c.index AS chunk_index,
+       c.text AS chunk_text,
+       count { (c)<-[:FROM_CHUNK]-() } AS inbound_entity_edges
+ORDER BY chunk_index
+"""
+
+
+def _build_failed_chunks(rows: Iterable[Any]) -> list[dict[str, Any]]:
+    """Shape detection-query rows into the response's ``failed_chunks`` list.
+
+    Pure response shaping (no driver, no Neo4j) so it is unit-testable in
+    isolation: rows with a positive inbound count are skipped; previews are
+    bounded to ``_TEXT_PREVIEW_LIMIT`` characters; the list is ordered by
+    chunk index.
+
+    Args:
+        rows: Detection-query records, each with ``chunk_index``,
+            ``chunk_text``, and ``inbound_entity_edges`` fields.
+
+    Returns:
+        One ``{"index": int, "text_preview": str}`` entry per failed chunk
+        (no inbound FROM_CHUNK edge), ordered by chunk index. Empty when
+        every chunk extracted cleanly.
+    """
+    failed = []
+    for row in rows:
+        inbound = row["inbound_entity_edges"]
+        if inbound is None or int(inbound) > 0:
+            continue
+        text = row["chunk_text"] or ""
+        failed.append(
+            {"index": int(row["chunk_index"]), "text_preview": text[:_TEXT_PREVIEW_LIMIT]}
+        )
+    failed.sort(key=lambda entry: entry["index"])
+    return failed
+
+
+def _detect_failed_chunks(document_id: str) -> tuple[list[dict[str, Any]], int]:
+    """Run the post-ingestion detection query against the graph.
+
+    Only called on the success path (after ``run_async`` returns without
+    raising), so a failed ingest never produces a misleading failure
+    report.
+
+    Args:
+        document_id: The per-ingest uuid4 of the just-ingested document.
+
+    Returns:
+        A ``(failed_chunks, chunks_total)`` pair: ``failed_chunks`` is the
+        shaped list from ``_build_failed_chunks`` (ordered by chunk index,
+        previews bounded), and ``chunks_total`` is the count of all Chunk
+        nodes for the document, so callers can compute a failure rate.
+    """
+    driver = _get_driver()
+    try:
+        with driver.session(database=Neo4jConfig.from_env().database) as session:
+            rows = list(session.run(_DETECTION_QUERY, document_id=document_id))
+    except Exception:
+        logger.warning(
+            "add_document: failed-chunk detection query failed; reporting no "
+            "chunk health data (document_id=%s)",
+            document_id,
+            exc_info=True,
+        )
+        return [], 0
+    return _build_failed_chunks(rows), len(rows)
 
 
 def set_mcp_server(server: FastMCP) -> None:
@@ -159,10 +243,18 @@ async def add_document(
                 "title": str,
                 "entities_extracted": int,
                 "relationships_extracted": int,
+                "chunks_total": int,
+                "failed_chunks": [{"index": int, "text_preview": str}],
                 "source": str | None,
                 "tags": list[str],
                 "message": str,
             }
+        ``chunks_total`` is the count of all Chunk nodes for the document
+        (0 also covers a failed detection query — see ``_detect_failed_chunks``);
+        ``failed_chunks`` lists the chunks whose extraction silently
+        produced zero entities (each with its chunk index and a bounded
+        text preview), ordered by chunk index — empty when ingestion was
+        clean, but always present so the response shape is stable.
         On failure:
             {
                 "status": "error",
@@ -189,12 +281,26 @@ async def add_document(
 
         counts = _count_extraction(kg_pipeline, result, datasource_id)
 
+        failed_chunks, chunks_total = _detect_failed_chunks(document_id)
+
+        if failed_chunks:
+            logger.warning(
+                "add_document: %d of %d chunks produced no entities "
+                "(extraction failed silently; indices=%s) (document_id=%s)",
+                len(failed_chunks),
+                chunks_total,
+                [entry["index"] for entry in failed_chunks],
+                document_id,
+            )
+
         return {
             "status": "success",
             "document_id": document_id,
             "title": title,
             "entities_extracted": counts["entities"],
             "relationships_extracted": counts["relationships"],
+            "chunks_total": chunks_total,
+            "failed_chunks": failed_chunks,
             "source": source,
             "tags": tags or [],
             "message": "Extracted entities and relationships",
