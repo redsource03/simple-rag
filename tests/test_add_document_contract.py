@@ -130,6 +130,58 @@ class TestStoreKeyFormatContract:
         assert "result" in fields
 
 
+class TestDocumentMetadataMergeContract:
+    """Document metadata reaches the Document node's properties.
+
+    ``add_document`` transports its per-ingest ``document_id`` through the
+    document-metadata dictionary (the same one that carries ``title``),
+    relying on the library to merge that metadata onto the Document node's
+    properties — no new write path. These tests pin that merge behavior
+    against the installed library so an upgrade that changes the mechanism
+    fails loudly instead of silently breaking document addressing (issue
+    #27, stories 4 and 7).
+    """
+
+    def test_create_document_node_merges_metadata_into_properties(self) -> None:
+        """``LexicalGraphBuilder.create_document_node`` merges the
+        document's metadata into the node's properties."""
+        from neo4j_graphrag.components.lexical_graph import LexicalGraphBuilder
+        from neo4j_graphrag.components.types import DocumentInfo
+
+        builder = LexicalGraphBuilder()
+        document_info = DocumentInfo(
+            path="document.txt",
+            metadata={"title": "My Doc", "document_id": "abc-123"},
+        )
+        node = builder.create_document_node(document_info)
+
+        assert node.label == "Document"
+        assert node.properties["title"] == "My Doc"
+        assert node.properties["document_id"] == "abc-123", (
+            "document metadata no longer lands on the Document node's "
+            "properties; add_document's document_id addressing is broken"
+        )
+
+    def test_document_metadata_is_plumbed_to_inline_text_extractor(self) -> None:
+        """The SimpleKGPipeline template passes ``document_metadata`` to the
+        extractor as ``document_info.metadata`` for inline text — the path
+        ``add_document`` uses (``from_file=False``, ``run_async(text=...)``)."""
+        from neo4j_graphrag.experimental.pipeline.config.template_pipeline.simple_kg_builder import (
+            SimpleKGPipelineConfig,
+        )
+
+        source = inspect.getsource(SimpleKGPipelineConfig)
+        assert "document_info" in source, (
+            "the inline-text path no longer builds a document_info; "
+            "add_document's document_id transport is stale"
+        )
+        assert 'user_input.get("document_metadata")' in source, (
+            "document_metadata is no longer plumbed into the extractor's "
+            "document_info; add_document's document_id would never reach "
+            "the Document node"
+        )
+
+
 class TestTemplateComponentContract:
     """The extraction component's name in the SimpleKGPipeline template."""
 

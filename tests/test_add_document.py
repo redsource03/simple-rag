@@ -7,10 +7,14 @@ Covers:
 - Invalid datasource_id error (ValueError from schema_loader)
 - Pipeline error handling (exception propagation)
 - Tags/source default handling
+- document_id: a uuid4 identity generated per ingest, returned in the
+  success dict and transported through document_metadata (issue #27)
 """
 
 import asyncio
 import logging
+import re
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -18,7 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from simple_rag.schema_loader import SchemaValidationError
-from simple_rag.tools.add_document import _count_extraction
+from simple_rag.tools.add_document import _count_extraction, _extraction_store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -158,13 +162,14 @@ class TestAddDocumentSuccess:
 
     def test_add_document_calls_pipeline_with_content(self) -> None:
         """Pipeline is called with the document content via run_async(text=...)
-        and the title via document_metadata, so the lexical graph writes the
-        title onto the Document node (the retrieval query reads doc.title)."""
+        and the title plus per-ingest document_id via document_metadata, so the
+        lexical graph writes both onto the Document node (the retrieval query
+        reads doc.title; the id lands as a directly queryable property)."""
         mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
         with _patched_pipeline(mock_pipeline):
-            _run_add_document(
+            result = _run_add_document(
                 datasource_id="tech-architecture",
                 content="Hello world",
                 title="Hello",
@@ -172,7 +177,10 @@ class TestAddDocumentSuccess:
 
         mock_pipeline.run_async.assert_awaited_once_with(
             text="Hello world",
-            document_metadata={"title": "Hello"},
+            document_metadata={
+                "title": "Hello",
+                "document_id": result["document_id"],
+            },
         )
 
     def test_add_document_default_tags_is_empty_list(self) -> None:
@@ -204,6 +212,69 @@ class TestAddDocumentSuccess:
             )
 
         assert result["source"] is None
+
+
+# ---------------------------------------------------------------------------
+# document_id identity (issue #27)
+# ---------------------------------------------------------------------------
+
+
+class TestDocumentIdIdentity:
+    def test_success_dict_carries_uuid_document_id(self) -> None:
+        """The success response carries a stable, named ``document_id``
+        field holding a valid uuid4 string — the caller's handle for the
+        document it just ingested."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with _patched_pipeline(mock_pipeline):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+            )
+
+        document_id = result["document_id"]
+        assert isinstance(document_id, str)
+        parsed = uuid.UUID(document_id)
+        assert parsed.version == 4
+        assert str(parsed) == document_id
+
+    def test_each_ingest_produces_a_distinct_document_id(self) -> None:
+        """Ids are per-ingest, not per-title: two calls return distinct ids
+        even for identical content, so re-ingests create separately
+        addressable copies instead of colliding."""
+        first, result_one = _make_mock_pipeline()
+        first.run_async = AsyncMock(return_value=result_one)
+        second, result_two = _make_mock_pipeline()
+        second.run_async = AsyncMock(return_value=result_two)
+
+        with _patched_pipeline(first):
+            one = _run_add_document(datasource_id="tech-architecture", content="same", title="Same")
+        with _patched_pipeline(second):
+            two = _run_add_document(datasource_id="tech-architecture", content="same", title="Same")
+
+        assert one["document_id"] != two["document_id"]
+
+    def test_document_id_travels_via_document_metadata(self) -> None:
+        """The id rides the existing document-metadata mechanism (the one
+        that already lands ``title``), so the library merges it onto the
+        Document node's properties — no new write path."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with _patched_pipeline(mock_pipeline):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+            )
+
+        mock_pipeline.run_async.assert_awaited_once()
+        call = mock_pipeline.run_async.await_args
+        metadata = call.kwargs["document_metadata"]
+        assert metadata["document_id"] == result["document_id"]
+        assert metadata["title"] == "Doc"
 
 
 # ---------------------------------------------------------------------------
@@ -282,8 +353,6 @@ class TestCountExtraction:
 
     def test_extraction_store_accessor_walks_to_component_store(self) -> None:
         """The accessor is the single place the store walk is spelled out."""
-        from simple_rag.tools.add_document import _extraction_store
-
         store = MagicMock()
         pipeline = MagicMock()
         pipeline.runner.pipeline.store = store
@@ -382,6 +451,58 @@ class TestAddDocumentPipelineError:
 
         assert result["status"] == "error"
         assert "unexpected" in result["error"]
+
+    def test_pipeline_failure_is_logged_with_context(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A pipeline failure is logged with datasource_id and the generated
+        document_id plus the traceback, so failures are diagnosable from logs
+        alone and the id can be used to locate any Document node the failed
+        run may have written (a plain CREATE can land before the failure)."""
+        mock_pipeline = MagicMock()
+        mock_pipeline.run_async = AsyncMock(side_effect=RuntimeError("Neo4j down"))
+
+        with caplog.at_level(logging.ERROR, logger="simple_rag.tools.add_document"):
+            with _patched_pipeline(mock_pipeline):
+                result = _run_add_document(
+                    datasource_id="tech-architecture",
+                    content="content",
+                    title="Doc",
+                )
+
+        assert result["status"] == "error"
+        error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert error_records, "expected an ERROR log for the pipeline failure"
+        text = error_records[0].getMessage()
+        assert "tech-architecture" in text
+        logged_ids = re.findall(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", text
+        )
+        assert len(logged_ids) == 1, f"expected exactly one uuid4 document_id in the log: {text!r}"
+        assert any(
+            r.exc_info is not None for r in error_records
+        ), "expected the exception traceback to be logged"
+        assert "Doc" not in text
+
+    def test_invalid_datasource_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        """An invalid datasource_id rejection is logged with the datasource
+        and the generated document_id (no traceback: the message is the
+        reason)."""
+        with caplog.at_level(logging.ERROR, logger="simple_rag.tools.add_document"):
+            with patch(
+                "simple_rag.tools.add_document._get_kg_pipeline",
+                side_effect=ValueError("Schema 'nonexistent' not found"),
+            ):
+                _run_add_document(
+                    datasource_id="nonexistent",
+                    content="content",
+                    title="Doc",
+                )
+
+        error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert error_records, "expected an ERROR log for the invalid datasource"
+        assert "nonexistent" in error_records[0].getMessage()
+        assert error_records[0].exc_info is None
 
 
 # ---------------------------------------------------------------------------

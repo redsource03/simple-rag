@@ -27,7 +27,7 @@ def set_mcp_server(server: FastMCP) -> None:
     """
     global _mcp_server
     _mcp_server = server
-    server.tool()(list_schemas)
+    server.tool(annotations={"readOnlyHint": True})(list_schemas)
 
 
 async def list_schemas() -> dict[str, Any]:

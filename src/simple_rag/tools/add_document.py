@@ -3,13 +3,15 @@
 Adds a document to the knowledge graph using the SimpleKGPipeline for the
 given datasource_id. Uses schema_loader for datasource validation.
 
-Returns a structured result with entity/relationship counts on success,
-or an error dict on failure. The counts are read from the extraction
-stage's result as stored in the pipeline's component store — the
+Returns a structured result with a per-ingest ``document_id`` (uuid4, also
+stored on the Document node as a property) and entity/relationship counts
+on success, or an error dict on failure. The counts are read from the
+extraction stage's result as stored in the pipeline's component store — the
 library's PipelineResult itself carries only the resolver's counts.
 """
 
 import logging
+import uuid
 from typing import Any, Optional
 
 from fastmcp import FastMCP
@@ -135,6 +137,13 @@ async def add_document(
 ) -> dict[str, Any]:
     """Add a document to the knowledge graph via SimpleKGPipeline.
 
+    ``document_id`` is a uuid4 generated per ingest, returned in the success
+    response and attached to the Document node as a property (via document
+    metadata). It is the caller's stable handle for the ingested document:
+    persist it and refer to the document by it. Re-ingesting the same
+    content intentionally produces a new id, and future tools must MATCH on
+    the ``document_id`` property — never on node identity.
+
     Args:
         datasource_id: The schema identifier (e.g., ``"tech-architecture"``).
         content: The full document content to process.
@@ -146,6 +155,7 @@ async def add_document(
         On success:
             {
                 "status": "success",
+                "document_id": str,
                 "title": str,
                 "entities_extracted": int,
                 "relationships_extracted": int,
@@ -160,6 +170,7 @@ async def add_document(
                 "error": str,
             }
     """
+    document_id = str(uuid.uuid4())
     try:
         # _get_kg_pipeline validates datasource_id via schema_loader internally
         kg_pipeline = _get_kg_pipeline(datasource_id)
@@ -169,16 +180,18 @@ async def add_document(
         # Document node (its create_document_node merges document metadata
         # into the node properties) — the search tool's retrieval query reads
         # doc.title back out, so without this every result row would carry
-        # document_title=None.
+        # document_title=None. The per-ingest document_id rides the same
+        # mechanism, landing on the node as a directly queryable property.
         result = await kg_pipeline.run_async(
             text=content,
-            document_metadata={"title": title},
+            document_metadata={"title": title, "document_id": document_id},
         )
 
         counts = _count_extraction(kg_pipeline, result, datasource_id)
 
         return {
             "status": "success",
+            "document_id": document_id,
             "title": title,
             "entities_extracted": counts["entities"],
             "relationships_extracted": counts["relationships"],
@@ -188,7 +201,11 @@ async def add_document(
         }
 
     except ValueError as exc:
-        # Invalid datasource_id — schema not found
+        logger.error(
+            "add_document rejected: invalid datasource_id=%r (document_id=%s)",
+            datasource_id,
+            document_id,
+        )
         return {
             "status": "error",
             "title": title,
@@ -196,7 +213,12 @@ async def add_document(
         }
 
     except Exception as exc:
-        # Any pipeline error (Neo4j connection, LLM failure, etc.)
+        logger.error(
+            "add_document failed: pipeline run raised (datasource_id=%r, document_id=%s)",
+            datasource_id,
+            document_id,
+            exc_info=True,
+        )
         return {
             "status": "error",
             "title": title,

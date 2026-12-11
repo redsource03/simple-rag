@@ -174,6 +174,7 @@ class TestGeneratedQueryAgainstSeededGraph:
         # Exact seeded identity — not fuzzy content matching.
         assert record["chunk_text"] == seed_write_shape["chunk_text"]
         assert record["document_title"] == seed_write_shape["doc_title"]
+        assert record["document_id"] == seed_write_shape["doc_id"]
         assert record["entity_name"] == seed_write_shape["task_name"]
         assert record["entity_type"] == "Task"
         assert record["entity_description"] == seed_write_shape["task_description"]

@@ -43,7 +43,7 @@ def set_mcp_server(server: FastMCP) -> None:
     """
     global _mcp_server
     _mcp_server = server
-    server.tool()(search)
+    server.tool(annotations={"readOnlyHint": True})(search)
 
 
 def _resolve_vocabulary(datasource_id: Optional[str]) -> SchemaVocabulary:
