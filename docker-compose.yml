@@ -29,6 +29,12 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: simple-rag-app
+    volumes:
+      # Mount source code and schemas for live development without
+      # rebuilding. Dependencies and other config files remain baked
+      # into the image.
+      - ./src:/app/src
+      - ./.agents/schemas:/app/.agents/schemas
     ports:
       - "8000:8000"
     # host.docker.internal is pre-defined on Docker Desktop (macOS/Windows),
@@ -40,6 +46,11 @@ services:
       # Container-side addresses. These differ from .env on purpose: inside a
       # container, localhost is the container itself, so anything the app must
       # reach outside it needs the service name or the host gateway.
+      # Dev mounts: prefer the live /app/src tree over the copy installed
+      # into site-packages at image build time (pip install /app). Without
+      # this, new/edited files in ./src would be shadowed by the baked-in
+      # copy. Harmless in production since the paths match the image.
+      PYTHONPATH: /app/src
       NEO4J_URI: bolt://neo4j:7687
       SCHEMAS_DIR: /app/.agents/schemas
       # The LLM gateway runs on the host, not on the compose network. .env
