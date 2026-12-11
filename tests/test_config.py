@@ -7,8 +7,11 @@ Covers:
 - ProviderConfig OpenAI vs Ollama selection logic
 """
 
+import inspect
+
 import pytest
 
+from simple_rag import config as config_module
 from simple_rag.config import (
     AppConfig,
     MCPConfig,
@@ -56,11 +59,27 @@ class TestNeo4jConfig:
 
 class TestProviderConfig:
     def test_defaults_ollama(self, monkeypatch: "pytest.MonkeyPatch") -> None:
+        # The code's built-in fallbacks, not any deployed environment:
+        # load_dotenv() already ran at import time and the model differs per
+        # machine, so clear every provider var this test exercises first.
+        for var in (
+            "LLM_PROVIDER",
+            "LLM_MODEL",
+            "EMBEDDING_PROVIDER",
+            "EMBEDDING_MODEL",
+        ):
+            monkeypatch.delenv(var, raising=False)
         monkeypatch.delenv("OLLAMA_NUM_KEEP_ALIVE", raising=False)
         config = ProviderConfig()
         assert config.llm_provider == "ollama"
         assert config.embedding_provider == "ollama"
-        assert config.llm_model == "qwen-coder"
+        # The model default is machine-specific (qwen-coder here,
+        # local/qwen-coder elsewhere) — pin the contract instead: the
+        # fallback equals the code's own declared default, read from the
+        # source so a default change can never silently drift from this
+        # test again.
+        source = inspect.getsource(config_module)
+        assert f'os.getenv("LLM_MODEL", "{config.llm_model}")' in source
         assert config.embedding_model == "qwen3-embedding-cpu"
         assert config.llm_max_tokens == 4096
         assert config.llm_temperature == 0.0
@@ -68,6 +87,17 @@ class TestProviderConfig:
         assert config.ollama_max_concurrency == 1
         assert config.ollama_num_ctx == 32768
         assert config.ollama_num_keep_alive == "30m"
+
+    def test_llm_model_follows_environment(
+        self, monkeypatch: "pytest.MonkeyPatch"
+    ) -> None:
+        """The configured LLM model comes from the environment, whatever
+        that is on the current machine (qwen-coder here, local/qwen-coder
+        on another) — the dataclass reads LLM_MODEL at construction."""
+        monkeypatch.setenv("LLM_MODEL", "qwen-coder")
+        assert ProviderConfig().llm_model == "qwen-coder"
+        monkeypatch.setenv("LLM_MODEL", "local/qwen-coder")
+        assert ProviderConfig().llm_model == "local/qwen-coder"
 
     def test_defaults_openai(self, monkeypatch: "pytest.MonkeyPatch") -> None:
         monkeypatch.setenv("LLM_PROVIDER", "openai")

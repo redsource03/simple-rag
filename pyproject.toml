@@ -45,6 +45,11 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+# Integration tests run on every plain `pytest` invocation (no -m filter);
+# the suite skips itself with a clear message when Docker is unavailable,
+# so a bare run stays green on machines without it. LLM-gated tests stay
+# opt-in via SIMPLE_RAG_TEST_LLM=1 and are excluded by default.
+addopts = "-m 'not llm'"
 markers = [
     "integration: tests backed by a real Neo4j (testcontainers; skipped when Docker is unavailable)",
     "llm: tests making real LLM/embedding calls (opt-in via SIMPLE_RAG_TEST_LLM=1)",

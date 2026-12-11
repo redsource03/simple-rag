@@ -83,8 +83,14 @@ def stubbed_pipeline_factory(monkeypatch: pytest.MonkeyPatch) -> Any:
     lexical-graph components, the Neo4j writer — is production code. The
     driver comes from the env-redirected production singleton (the
     container).
+
+    The patch target is the tool module's own ``_get_kg_pipeline`` binding,
+    not ``simple_rag.graph.pipeline``'s: add_document.py imports the factory
+    by name at module load, so rebinding the pipeline module afterwards
+    would leave the tool calling the original factory (and the stubs never
+    firing). Patching the tool module's binding is correct regardless of
+    import order across the suite.
     """
-    from simple_rag.graph import pipeline as pipeline_module
 
     def _factory(datasource_id: str, **kwargs: Any) -> Any:
         from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
@@ -100,7 +106,7 @@ def stubbed_pipeline_factory(monkeypatch: pytest.MonkeyPatch) -> Any:
             from_file=False,
         )
 
-    monkeypatch.setattr(pipeline_module, "_get_kg_pipeline", _factory)
+    monkeypatch.setattr("simple_rag.tools.add_document._get_kg_pipeline", _factory)
     return _factory
 
 
