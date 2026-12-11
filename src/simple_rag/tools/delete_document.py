@@ -96,7 +96,7 @@ FOREACH (doomedChunk IN chunks | DETACH DELETE doomedChunk)
 DETACH DELETE doc
 RETURN size(chunks) AS chunksDeleted,
        size(provenance) AS relationshipsDeleted,
-       count(DISTINCT orphan) AS orphansDeleted
+       size(orphanEntities) AS orphansDeleted
 """
 
 
