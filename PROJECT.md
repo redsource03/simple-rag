@@ -69,7 +69,7 @@ Out of scope (unless the owner says otherwise): multi-tenant SaaS features, GUI 
 
 As of December 2026 (version 0.1.0):
 
-- **Tests outnumber source** — a deliberate contract-test-heavy style across three tiers: unit (no infrastructure), integration (ephemeral Neo4j via testcontainers, skip cleanly without Docker), and LLM-gated (real Ollama calls, opt-in via SIMPLE_RAG_TEST_LLM=1, fail loudly when enabled but unreachable).
+- **Tests outnumber source** — a deliberate contract-test-heavy style across three tiers: unit (no infrastructure), integration (ephemeral Neo4j via testcontainers, mandatory — fails loudly without Docker), and LLM-gated (real Ollama calls, opt-in via SIMPLE_RAG_TEST_LLM=1, fail loudly when enabled but unreachable).
 - **Contract tests** pin the graph write shape, the document-metadata merge behavior, the delete cascade vocabulary, and the library's extraction-store access seam against neo4j-graphrag, so upstream changes break tests instead of production.
 - Toolchain: black (line length 100), pytest with asyncio; single entry point `poetry run pytest`.
 - Issue tracker: GitHub issues on redsource03/simple-rag; specs and workflow documented in docs/agents/.

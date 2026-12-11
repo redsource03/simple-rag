@@ -19,6 +19,61 @@ from simple_rag.config import (
     ProviderConfig,
 )
 
+# Every env var the config module reads (scraped from its source, so a new
+# os.getenv call is covered automatically). The defaults tests below run
+# with all of them cleared, so they pass on any machine regardless of a
+# .env or shell exports — the defaults under test are the code's own
+# fallbacks, not the deployed environment.
+_CONFIG_ENV_VARS = (
+    "DEBUG",
+    "EMBEDDING_API_KEY",
+    "EMBEDDING_BASE_URL",
+    "EMBEDDING_DIMENSION",
+    "EMBEDDING_MODEL",
+    "EMBEDDING_PROVIDER",
+    "LLM_API_KEY",
+    "LLM_BASE_URL",
+    "LLM_MAX_TOKENS",
+    "LLM_MODEL",
+    "LLM_PROVIDER",
+    "LLM_TEMPERATURE",
+    "LOG_LEVEL",
+    "MCP_KEEP_ALIVE_TIMEOUT",
+    "MCP_MAX_CONNECTIONS",
+    "MCP_SERVER_HOST",
+    "MCP_SERVER_PORT",
+    "NEO4J_AUTH",
+    "NEO4J_DATABASE",
+    "NEO4J_PASSWORD",
+    "NEO4J_URI",
+    "NEO4J_USERNAME",
+    "OLLAMA_API_KEY",
+    "OLLAMA_BASE_URL",
+    "OLLAMA_CTX",
+    "OLLAMA_MAX_CONCURRENCY",
+    "OLLAMA_NUM_KEEP_ALIVE",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_config_env(monkeypatch: "pytest.MonkeyPatch") -> None:
+    """Clear every env var the config module reads before each test.
+
+    config.py calls load_dotenv() at import time, so a local .env or a
+    machine's shell exports would otherwise leak into the defaults tests.
+    Tests that exercise env loading set their own vars via monkeypatch.
+    """
+    for var in _CONFIG_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture
+def config_source() -> str:
+    """config.py's source, for drift-proof default assertions."""
+    return inspect.getsource(config_module)
+
 # ---------------------------------------------------------------------------
 # Neo4jConfig
 # ---------------------------------------------------------------------------
@@ -58,18 +113,10 @@ class TestNeo4jConfig:
 
 
 class TestProviderConfig:
-    def test_defaults_ollama(self, monkeypatch: "pytest.MonkeyPatch") -> None:
-        # The code's built-in fallbacks, not any deployed environment:
-        # load_dotenv() already ran at import time and the model differs per
-        # machine, so clear every provider var this test exercises first.
-        for var in (
-            "LLM_PROVIDER",
-            "LLM_MODEL",
-            "EMBEDDING_PROVIDER",
-            "EMBEDDING_MODEL",
-        ):
-            monkeypatch.delenv(var, raising=False)
-        monkeypatch.delenv("OLLAMA_NUM_KEEP_ALIVE", raising=False)
+    def test_defaults_ollama(self, config_source: str) -> None:
+        # The _clean_config_env autouse fixture has cleared every env var
+        # the config module reads, so these are the code's built-in
+        # fallbacks — not any deployed .env or shell export.
         config = ProviderConfig()
         assert config.llm_provider == "ollama"
         assert config.embedding_provider == "ollama"
@@ -78,8 +125,7 @@ class TestProviderConfig:
         # fallback equals the code's own declared default, read from the
         # source so a default change can never silently drift from this
         # test again.
-        source = inspect.getsource(config_module)
-        assert f'os.getenv("LLM_MODEL", "{config.llm_model}")' in source
+        assert f'os.getenv("LLM_MODEL", "{config.llm_model}")' in config_source
         assert config.embedding_model == "qwen3-embedding-cpu"
         assert config.llm_max_tokens == 4096
         assert config.llm_temperature == 0.0

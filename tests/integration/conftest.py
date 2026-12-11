@@ -6,8 +6,11 @@ the Neo4j connection variables are monkeypatched to the container's values
 and the driver module's singleton cache is reset, so production code reads
 the container configuration at call time with no injection seam.
 
-When Docker is unavailable (or startup fails), every integration test skips
-with a clear message instead of erroring.
+Integration tests are MANDATORY: when Docker is unavailable (or startup
+fails), every integration test FAILS loudly with the reason — a machine
+without a working Docker daemon cannot validate this suite, and a silent
+skip would hide that. Run `poetry install -E dev` and start Docker to make
+them pass; `pytest -m "not integration"` skips them explicitly.
 
 All nodes are detached-deleted between tests so each test starts from an
 empty graph and tests are deterministic and order-independent.
@@ -76,33 +79,42 @@ def _docker_available() -> bool:
         return False
 
 
-_DOCKER_SKIP_REASON = (
+_DOCKER_UNAVAILABLE = not _docker_available()
+
+_DOCKER_FAIL_REASON = (
     "Docker is unavailable; integration tests need a running Docker "
-    "daemon for the testcontainers Neo4j"
+    "daemon for the testcontainers Neo4j. Start Docker (and run "
+    "`poetry install -E dev`), or run `pytest -m \"not integration\"` to "
+    "skip this suite explicitly."
 )
 
-_DOCKER_UNAVAILABLE = not _docker_available()
+_TESTCONTAINERS_FAIL_REASON = (
+    "testcontainers[neo4j] is not installed; integration tests are "
+    "mandatory. Run `poetry install -E dev`, or run "
+    "`pytest -m \"not integration\"` to skip this suite explicitly."
+)
 
 
 @pytest.fixture(scope="session")
 def neo4j_container() -> Iterator[Any]:
     """Session-scoped Neo4j container (one pull, one startup per run).
 
-    Yields the started ``Neo4jContainer``. Skips the whole session when
-    Docker is unavailable or the container fails to start.
+    Yields the started ``Neo4jContainer``. Integration tests are
+    mandatory: when Docker is unavailable, testcontainers is missing, or
+    the container fails to start, this FAILS loudly with the reason — a
+    silent skip would hide that the suite never ran.
 
     Docker Desktop on macOS can reject the reaper (Ryuk) container's
     docker.sock mount; setting the socket override to the in-VM path
-    avoids the bad mount. If startup still fails, the suite skips with
-    the error rather than guessing at more environment tweaks.
+    avoids the bad mount.
     """
     if _DOCKER_UNAVAILABLE:
-        pytest.skip(_DOCKER_SKIP_REASON)
+        pytest.fail(_DOCKER_FAIL_REASON)
 
     try:
         from testcontainers.community.neo4j import Neo4jContainer
-    except ImportError:  # pragma: no cover - dependency declared in pyproject
-        pytest.skip("testcontainers[neo4j] is not installed; run pip install -e '.[dev]'")
+    except ImportError:
+        pytest.fail(_TESTCONTAINERS_FAIL_REASON)
 
     os.environ.setdefault("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "/var/run/docker.sock")
 
@@ -114,7 +126,7 @@ def neo4j_container() -> Iterator[Any]:
         container.with_env("NEO4J_PLUGINS", '["apoc"]')
         container.start()
     except Exception as exc:
-        pytest.skip(f"Could not start the Neo4j testcontainer: {exc}")
+        pytest.fail(f"Could not start the Neo4j testcontainer: {exc}")
 
     try:
         yield container
@@ -285,14 +297,14 @@ def llm_enabled() -> None:
 def _require_container_for_integration_tests(
     request: pytest.FixtureRequest,
 ) -> None:
-    """Fail fast (with a skip) if an integration test runs without Docker.
+    """Fail fast (loudly) if an integration test runs without Docker.
 
-    The session-scoped container fixture already skips when Docker is
-    unavailable; this guard makes the skip explicit for tests that forget
-    to request a container-dependent fixture.
+    The session-scoped container fixture already fails when Docker is
+    unavailable; this guard makes the failure explicit for tests that
+    forget to request a container-dependent fixture.
     """
     if _DOCKER_UNAVAILABLE and "integration" in request.keywords:
-        pytest.skip(_DOCKER_SKIP_REASON)
+        pytest.fail(_DOCKER_FAIL_REASON)
 
 
 @pytest.fixture(autouse=True)

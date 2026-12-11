@@ -51,6 +51,6 @@ python_functions = ["test_*"]
 # opt-in via SIMPLE_RAG_TEST_LLM=1 and are excluded by default.
 addopts = "-m 'not llm'"
 markers = [
-    "integration: tests backed by a real Neo4j (testcontainers; skipped when Docker is unavailable)",
+    "integration: tests backed by a real Neo4j (testcontainers; MANDATORY — they fail loudly when Docker/testcontainers are unavailable, no silent skips)",
     "llm: tests making real LLM/embedding calls (opt-in via SIMPLE_RAG_TEST_LLM=1)",
 ]
