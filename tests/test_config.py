@@ -74,6 +74,7 @@ def config_source() -> str:
     """config.py's source, for drift-proof default assertions."""
     return inspect.getsource(config_module)
 
+
 # ---------------------------------------------------------------------------
 # Neo4jConfig
 # ---------------------------------------------------------------------------
@@ -134,9 +135,7 @@ class TestProviderConfig:
         assert config.ollama_num_ctx == 32768
         assert config.ollama_num_keep_alive == "30m"
 
-    def test_llm_model_follows_environment(
-        self, monkeypatch: "pytest.MonkeyPatch"
-    ) -> None:
+    def test_llm_model_follows_environment(self, monkeypatch: "pytest.MonkeyPatch") -> None:
         """The configured LLM model comes from the environment, whatever
         that is on the current machine (qwen-coder here, local/qwen-coder
         on another) — the dataclass reads LLM_MODEL at construction."""

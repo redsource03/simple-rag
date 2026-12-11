@@ -33,10 +33,10 @@ import inspect
 
 import pytest
 from neo4j_graphrag.experimental.pipeline.config.runner import PipelineRunner
-from pydantic import ValidationError
 from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
 from neo4j_graphrag.experimental.pipeline.pipeline import Pipeline, PipelineResult
 from neo4j_graphrag.experimental.pipeline.stores import ResultStore
+from pydantic import ValidationError
 from simple_rag.tools.add_document import (
     _CHUNK_INDEX_PROPERTY,
     _CHUNK_LABEL,
