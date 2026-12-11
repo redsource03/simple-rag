@@ -36,11 +36,19 @@ from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
 from neo4j_graphrag.experimental.pipeline.pipeline import Pipeline, PipelineResult
 from neo4j_graphrag.experimental.pipeline.stores import ResultStore
 from simple_rag.tools.add_document import (
+    _CHUNK_INDEX_PROPERTY,
+    _CHUNK_LABEL,
+    _CHUNK_TEXT_PROPERTY,
+    _DETECTION_QUERY,
+    _DOCUMENT_LABEL,
     _EXTRACTOR_COMPONENT,
     _LEXICAL_NODE_LABELS,
     _LEXICAL_RELATIONSHIP_TYPES,
     _extraction_store,
 )
+
+_DETECTION_QUERY_LABELS = frozenset({_DOCUMENT_LABEL, _CHUNK_LABEL})
+_DETECTION_QUERY_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK"})
 
 
 def _bare_runner() -> PipelineRunner:
@@ -201,6 +209,93 @@ class TestTemplateComponentContract:
             f"template components are {components!r}; the tool's "
             f"_EXTRACTOR_COMPONENT={_EXTRACTOR_COMPONENT!r} is stale"
         )
+
+
+class TestFailedChunkDetectionContract:
+    """The post-ingestion detection query's target shape (issue #33).
+
+    ``_detect_failed_chunks`` finds chunks whose extraction silently
+    produced zero entities by querying for chunks with no inbound
+    FROM_CHUNK edge. The query is built from module-level constants; these
+    tests pin every value it relies on against the installed library, so an
+    upstream rename of a label, relationship type, or chunk property fails
+    loudly instead of the tool silently reporting zero failures forever.
+    """
+
+    def test_detection_query_labels_match_library_constants(self) -> None:
+        """The Document/Chunk labels in the detection query match the
+        library's lexical-graph defaults."""
+        from neo4j_graphrag.components.types import (
+            DEFAULT_CHUNK_NODE_LABEL,
+            DEFAULT_DOCUMENT_NODE_LABEL,
+        )
+
+        assert _DETECTION_QUERY_LABELS == {
+            DEFAULT_DOCUMENT_NODE_LABEL,
+            DEFAULT_CHUNK_NODE_LABEL,
+        }, (
+            "detection query node labels drifted from the library constants; "
+            "_detect_failed_chunks may now match zero chunks forever"
+        )
+
+    def test_detection_query_relationship_types_match_library_constants(self) -> None:
+        """FROM_DOCUMENT (membership) and FROM_CHUNK (extraction output) in
+        the detection query match the library's defaults."""
+        from neo4j_graphrag.components.types import (
+            DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE,
+            DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE,
+        )
+
+        assert _DETECTION_QUERY_RELATIONSHIP_TYPES == {
+            DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE,
+            DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE,
+        }, (
+            "detection query relationship types drifted from the library "
+            "constants; failed-chunk detection may silently report wrong results"
+        )
+
+    def test_detection_query_chunk_properties_match_library_defaults(self) -> None:
+        """The chunk text/index properties the query returns match the
+        library's LexicalGraphConfig defaults — the property names Chunk
+        nodes are actually written with."""
+        from neo4j_graphrag.components.types import LexicalGraphConfig
+
+        config = LexicalGraphConfig()
+        assert _CHUNK_TEXT_PROPERTY == config.chunk_text_property, (
+            "chunk text property drifted from the library default; the "
+            "detection query's text previews will come back null"
+        )
+        assert _CHUNK_INDEX_PROPERTY == config.chunk_index_property, (
+            "chunk index property drifted from the library default; the "
+            "detection query's chunk indices will come back null"
+        )
+
+    def test_detection_query_text_matches_the_targeted_shape(self) -> None:
+        """The built query string actually targets the pinned vocabulary:
+        both labels, both relationship types, and the document_id match."""
+        for label in _DETECTION_QUERY_LABELS:
+            assert (
+                f":{label}" in _DETECTION_QUERY
+            ), f"detection query no longer matches :{label} nodes"
+        for rel_type in _DETECTION_QUERY_RELATIONSHIP_TYPES:
+            assert (
+                rel_type in _DETECTION_QUERY
+            ), f"detection query no longer uses the {rel_type} relationship"
+        assert (
+            "document_id" in _DETECTION_QUERY
+        ), "detection query no longer matches on the document_id property"
+
+    def test_detection_query_is_read_only(self) -> None:
+        """Step 1 detection is read-only (a MATCH/WHERE/RETURN): writing
+        Chunk-node properties is deferred to the retry step, so a write
+        clause creeping into the query is a contract violation."""
+        forbidden = ("CREATE", "MERGE", "DELETE", "SET ", "REMOVE", "CALL")
+        upper = _DETECTION_QUERY.upper()
+        for clause in forbidden:
+            assert clause not in upper, (
+                f"detection query contains {clause!r}; issue #33 Step 1 "
+                "detection must stay read-only"
+            )
 
 
 class TestLexicalVocabularyContract:

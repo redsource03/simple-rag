@@ -9,6 +9,9 @@ Covers:
 - Tags/source default handling
 - document_id: a uuid4 identity generated per ingest, returned in the
   success dict and transported through document_metadata (issue #27)
+- Failed-chunk detection: response shaping from detection-query rows and
+  wiring of chunks_total/failed_chunks into the success response
+  (issue #33)
 """
 
 import asyncio
@@ -22,7 +25,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from simple_rag.schema_loader import SchemaValidationError
-from simple_rag.tools.add_document import _count_extraction, _extraction_store
+from simple_rag.tools.add_document import (
+    _TEXT_PREVIEW_LIMIT,
+    _build_failed_chunks,
+    _count_extraction,
+    _extraction_store,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -82,16 +90,23 @@ def _make_mock_pipeline(
 
 
 @contextmanager
-def _patched_pipeline(pipeline: Any) -> Iterator[None]:
+def _patched_pipeline(pipeline: Any, detection_rows: list[Any] | None = None) -> Iterator[None]:
     """Patch the pipeline factory to return *pipeline* inside the context.
 
     Callers build the mock pipeline (via ``_make_mock_pipeline`` or a bare
     MagicMock with ``run_async`` set) and drive the tool via
     ``asyncio.run(...)`` inside the context.
+
+    *detection_rows* is forwarded to ``_patched_detection`` so tests can
+    shape the post-ingestion detection result; ``None`` (the default) is
+    the clean-ingest shape (no failed chunks).
     """
-    with patch(
-        "simple_rag.tools.add_document._get_kg_pipeline",
-        return_value=pipeline,
+    with (
+        patch(
+            "simple_rag.tools.add_document._get_kg_pipeline",
+            return_value=pipeline,
+        ),
+        _patched_detection(detection_rows or []),
     ):
         yield
 
@@ -107,6 +122,23 @@ def _store_failing_pipeline() -> MagicMock:
     return pipeline
 
 
+@contextmanager
+def _patched_detection(rows: list[Any], chunks_total: int | None = None) -> Iterator[MagicMock]:
+    """Patch the detection seam to yield canned query rows.
+
+    The mock returns ``(failed_chunks, chunks_total)`` exactly as
+    ``_detect_failed_chunks`` would shape it — ``chunks_total`` defaults to
+    the row count, matching the real helper. Tests asserting on the
+    response's ``failed_chunks``/``chunks_total`` go through this seam;
+    tests of the row-shaping logic itself call ``_build_failed_chunks``
+    directly.
+    """
+    failed = _build_failed_chunks(rows)
+    mock = MagicMock(return_value=(failed, len(rows) if chunks_total is None else chunks_total))
+    with patch("simple_rag.tools.add_document._detect_failed_chunks", mock):
+        yield mock
+
+
 def _failing_run_result(**kwargs: Any) -> dict[str, Any]:
     """Run add_document against a pipeline whose run_async raises, and return
     the tool's error result."""
@@ -114,9 +146,14 @@ def _failing_run_result(**kwargs: Any) -> dict[str, Any]:
 
     mock_pipeline = MagicMock()
     mock_pipeline.run_async = AsyncMock(side_effect=Exception(kwargs.pop("message")))
-    with patch(
-        "simple_rag.tools.add_document._get_kg_pipeline",
-        return_value=mock_pipeline,
+    driver = MagicMock()
+    driver.session.return_value.__enter__.return_value.run.return_value = []
+    with (
+        patch(
+            "simple_rag.tools.add_document._get_kg_pipeline",
+            return_value=mock_pipeline,
+        ),
+        patch("simple_rag.tools.add_document._get_driver", return_value=driver),
     ):
         return asyncio.run(add_document(**kwargs))
 
@@ -159,6 +196,11 @@ class TestAddDocumentSuccess:
         assert result["source"] == "https://example.com"
         assert result["tags"] == ["test"]
         assert result["title"] == "Test Doc"
+        # Issue #33: the failed-chunk report is always present on success —
+        # an empty list is the clean-ingest health signal, and the key's
+        # presence keeps the response shape stable (stories 4 and 5).
+        assert result["failed_chunks"] == []
+        assert result["chunks_total"] == 0
 
     def test_add_document_calls_pipeline_with_content(self) -> None:
         """Pipeline is called with the document content via run_async(text=...)
@@ -361,6 +403,210 @@ class TestCountExtraction:
 
 
 # ---------------------------------------------------------------------------
+# Failed-chunk detection: response shaping (issue #33)
+# ---------------------------------------------------------------------------
+
+
+def _detection_row(index: int, text: str, inbound: int) -> dict[str, Any]:
+    """One detection-query row in the shape the Cypher RETURN yields."""
+    return {
+        "chunk_index": index,
+        "chunk_text": text,
+        "inbound_entity_edges": inbound,
+    }
+
+
+class TestBuildFailedChunks:
+    def test_rows_with_inbound_entities_are_not_failures(self) -> None:
+        """Chunks with at least one inbound FROM_CHUNK edge extracted
+        cleanly and must not appear in failed_chunks."""
+        rows = [
+            _detection_row(0, "Alpha chunk text", inbound=3),
+            _detection_row(1, "Beta chunk text", inbound=1),
+        ]
+
+        assert _build_failed_chunks(rows) == []
+
+    def test_zero_inbound_edges_produce_shaped_failure_entries(self) -> None:
+        """A chunk with no inbound FROM_CHUNK edge is reported as a failure
+        entry with its index and a bounded text preview."""
+        rows = [
+            _detection_row(0, "First chunk", inbound=2),
+            _detection_row(1, "Second chunk", inbound=0),
+        ]
+
+        failed = _build_failed_chunks(rows)
+
+        assert failed == [{"index": 1, "text_preview": "Second chunk"}]
+
+    def test_entries_are_ordered_by_chunk_index(self) -> None:
+        """The failed_chunks list is ordered by chunk index regardless of the
+        row order (story 16), so agents can reason about document structure
+        from the failure pattern."""
+        rows = [
+            _detection_row(5, "Fifth", inbound=0),
+            _detection_row(1, "First", inbound=4),
+            _detection_row(3, "Third", inbound=0),
+        ]
+
+        failed = _build_failed_chunks(rows)
+
+        assert [entry["index"] for entry in failed] == [3, 5]
+
+    def test_text_preview_is_bounded(self) -> None:
+        """Previews are cut to _TEXT_PREVIEW_LIMIT characters — a full
+        ~2800-char chunk must never travel whole in the response (story 17)."""
+        long_text = "x" * (_TEXT_PREVIEW_LIMIT * 3)
+        rows = [_detection_row(0, long_text, inbound=0)]
+
+        failed = _build_failed_chunks(rows)
+
+        assert len(failed[0]["text_preview"]) == _TEXT_PREVIEW_LIMIT
+        assert failed[0]["text_preview"] == long_text[:_TEXT_PREVIEW_LIMIT]
+
+    def test_missing_text_yields_empty_preview(self) -> None:
+        """A None chunk_text (defensive against a missing property) becomes
+        an empty preview, not a crash."""
+        rows = [_detection_row(0, None, inbound=0)]
+
+        assert _build_failed_chunks(rows) == [{"index": 0, "text_preview": ""}]
+
+    def test_empty_rows_yield_empty_list(self) -> None:
+        """No detection rows means no failures — the empty-list health
+        signal (story 4)."""
+        assert _build_failed_chunks([]) == []
+
+
+class TestFailedChunksWiring:
+    def test_success_dict_reports_failed_chunks_from_detection(self) -> None:
+        """When the detection query returns zero-entity chunks, the success
+        dict carries them in failed_chunks with chunks_total counting every
+        chunk of the document (stories 1, 2, 3, 7, and 20)."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+        rows = [
+            _detection_row(0, "Clean chunk", inbound=4),
+            _detection_row(1, "Failed chunk text", inbound=0),
+            _detection_row(2, "Also failed", inbound=0),
+        ]
+
+        with _patched_pipeline(mock_pipeline, detection_rows=rows):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+            )
+
+        assert result["status"] == "success"
+        assert result["chunks_total"] == 3
+        assert result["failed_chunks"] == [
+            {"index": 1, "text_preview": "Failed chunk text"},
+            {"index": 2, "text_preview": "Also failed"},
+        ]
+
+    def test_detection_failure_count_matches_chunks_without_entities(self) -> None:
+        """The reported failure count equals chunks_total minus the chunks
+        that produced entities — internally consistent (story 20)."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+        rows = [
+            _detection_row(0, "Clean", inbound=1),
+            _detection_row(1, "Failed one", inbound=0),
+            _detection_row(2, "Also clean", inbound=2),
+            _detection_row(3, "Failed two", inbound=0),
+        ]
+
+        with _patched_pipeline(mock_pipeline, detection_rows=rows):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+            )
+
+        assert result["chunks_total"] == 4
+        assert len(result["failed_chunks"]) == result["chunks_total"] - 2
+
+    def test_detection_runs_with_the_documents_generated_id(self) -> None:
+        """The detection query is scoped to the exact document just
+        ingested, using the same document_id returned in the response."""
+        from simple_rag.tools.add_document import add_document
+
+        mock_pipeline = MagicMock()
+        mock_pipeline.run_async = AsyncMock(return_value=MagicMock(run_id="run-1"))
+
+        with (
+            patch(
+                "simple_rag.tools.add_document._get_kg_pipeline",
+                return_value=mock_pipeline,
+            ),
+            patch(
+                "simple_rag.tools.add_document._detect_failed_chunks",
+                return_value=([], 0),
+            ) as detect,
+            patch("simple_rag.tools.add_document._get_driver"),
+        ):
+            result = asyncio.run(
+                add_document(datasource_id="tech-architecture", content="content", title="Doc")
+            )
+
+        assert result["status"] == "success", f"add_document failed: {result.get('error')}"
+        detect.assert_called_once_with(result["document_id"])
+
+    def test_detection_query_targets_the_write_shape(self) -> None:
+        """The detection Cypher walks the documented write shape: chunks via
+        FROM_DOCUMENT membership, failures detected by the absence of
+        inbound FROM_CHUNK entity edges."""
+        from simple_rag.tools.add_document import _DETECTION_QUERY
+
+        assert "FROM_DOCUMENT" in _DETECTION_QUERY
+        assert "FROM_CHUNK" in _DETECTION_QUERY
+        assert "document_id" in _DETECTION_QUERY
+
+    def test_failed_chunks_are_logged_with_context(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A non-empty failed_chunks list emits a WARNING carrying the
+        document_id and the failure count/indices, so ingestion problems are
+        visible in server logs (stories 8 and 9)."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+        rows = [_detection_row(0, "Fine", inbound=1), _detection_row(1, "Failed", inbound=0)]
+
+        with caplog.at_level(logging.WARNING, logger="simple_rag.tools.add_document"):
+            with _patched_pipeline(mock_pipeline, detection_rows=rows):
+                result = _run_add_document(
+                    datasource_id="tech-architecture",
+                    content="content",
+                    title="Doc",
+                )
+
+        warning_records = [
+            r
+            for r in caplog.records
+            if r.levelno == logging.WARNING and "chunks produced no entities" in r.getMessage()
+        ]
+        assert warning_records, "expected a warning log for the failed chunks"
+        message = warning_records[0].getMessage()
+        assert result["document_id"] in message
+        assert "1 of 2" in message
+
+    def test_clean_ingest_logs_no_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A clean ingest (empty failed_chunks) emits no warning — the log
+        signal is reserved for actual failures."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with caplog.at_level(logging.WARNING, logger="simple_rag.tools.add_document"):
+            with _patched_pipeline(mock_pipeline):
+                result = _run_add_document(
+                    datasource_id="tech-architecture",
+                    content="content",
+                    title="Doc",
+                )
+
+        assert result["failed_chunks"] == []
+        assert not [r for r in caplog.records if "chunks produced no entities" in r.getMessage()]
+
+
+# ---------------------------------------------------------------------------
 # Invalid datasource_id
 # ---------------------------------------------------------------------------
 
@@ -368,9 +614,12 @@ class TestCountExtraction:
 class TestAddDocumentInvalidDatasource:
     def test_add_document_invalid_datasource_returns_error(self) -> None:
         """Invalid datasource_id raises ValueError which is caught and returned as error."""
-        with patch(
-            "simple_rag.tools.add_document._get_kg_pipeline",
-            side_effect=ValueError("Schema 'nonexistent' not found"),
+        with (
+            patch(
+                "simple_rag.tools.add_document._get_kg_pipeline",
+                side_effect=ValueError("Schema 'nonexistent' not found"),
+            ),
+            patch("simple_rag.tools.add_document._get_driver") as driver,
         ):
             result = _run_add_document(
                 datasource_id="nonexistent",
@@ -380,6 +629,7 @@ class TestAddDocumentInvalidDatasource:
 
         assert result["status"] == "error"
         assert "nonexistent" in result["error"]
+        driver.assert_not_called()
 
     def test_add_document_broken_schema_returns_validation_error(self) -> None:
         """A schema whose YAML fails validation raises SchemaValidationError
@@ -413,6 +663,31 @@ class TestAddDocumentInvalidDatasource:
                 content="content",
                 title="Doc",
             )
+
+    def test_detection_does_not_run_when_pipeline_fails(self) -> None:
+        """The detection query is a post-ingestion success-path report: when
+        the pipeline run raises, the error dict is returned unchanged and no
+        detection query runs (a failed ingest must not produce a misleading
+        failure report — issue #33, story 19)."""
+        mock_pipeline = MagicMock()
+        mock_pipeline.run_async = AsyncMock(side_effect=RuntimeError("Neo4j down"))
+
+        with (
+            patch(
+                "simple_rag.tools.add_document._get_kg_pipeline",
+                return_value=mock_pipeline,
+            ),
+            patch("simple_rag.tools.add_document._detect_failed_chunks") as detect,
+        ):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+            )
+
+        assert result["status"] == "error"
+        assert "failed_chunks" not in result
+        detect.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
