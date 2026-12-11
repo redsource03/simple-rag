@@ -23,15 +23,8 @@ from neo4j_graphrag.llm.types import LLMResponse
 
 pytestmark = pytest.mark.integration
 
-# The FixedSizeSplitter(2800/400, approximate) config the production
-# pipeline factory uses (src/simple_rag/graph/pipeline.py). Chunk counts
-# below were verified against that splitter.
 _UNIT = "alpha beta gamma delta epsilon zeta eta theta iota kappa "
-# Marker + 75 units -> exactly 2 chunks (indices 0 and 1), marker only in
-# chunk 0.
 _TWO_CHUNK_CONTENT = "chunk-zero-marker " + _UNIT * 75
-# Marker + 200 units -> exactly 5 chunks (indices 0..4), marker only in
-# chunk 0.
 _FIVE_CHUNK_CONTENT = "chunk-zero-marker " + _UNIT * 200
 
 _EXTRACTION = (
@@ -39,14 +32,7 @@ _EXTRACTION = (
     '"relationships": []}'
 )
 
-# Deliberately unparseable: json_repair cannot rescue a brace-free string,
-# so the extractor's on_error="IGNORE" path substitutes an empty
-# Neo4jGraph for the chunk — exactly the silent failure the detection must
-# surface.
 _BROKEN_RESPONSE = "extraction unavailable for this chunk"
-
-# The prompt embeds the chunk text, so the first chunk of a content string
-# starting with this marker is identifiable by the stub LLM.
 _MARKER = "chunk-zero-marker"
 
 

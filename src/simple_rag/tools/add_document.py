@@ -46,27 +46,13 @@ _EXTRACTOR_COMPONENT = "extractor"
 _LEXICAL_NODE_LABELS = frozenset({"Document", "Chunk"})
 _LEXICAL_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK"})
 
-# Vocabulary targeted by the post-ingestion failed-chunk detection query
-# (issue #33). The detection query itself embeds these literals directly;
-# these constants name them so the contract tests can pin them (and the
-# query's use of them) against the installed library — an upstream rename
-# breaks the contract test, not production's reports.
 _CHUNK_LABEL = "Chunk"
 _DOCUMENT_LABEL = "Document"
 _CHUNK_TEXT_PROPERTY = "text"
 _CHUNK_INDEX_PROPERTY = "index"
 
-# Text-preview bound for failed_chunks entries (the issue's "~200
-# characters"): keeps the response manageable even when many chunks fail.
 _TEXT_PREVIEW_LIMIT = 200
 
-# Read-only Cypher run after a successful pipeline run: every Chunk node of
-# the just-ingested Document (membership is only via the FROM_DOCUMENT edge
-# — chunks carry no document_id property), counting inbound FROM_CHUNK
-# entity edges. A chunk whose extraction failed silently gets an empty graph
-# substituted by the library under on_error="IGNORE", so it lands with zero
-# inbound FROM_CHUNK edges — that is exactly what this query reports.
-# Verified against neo4j-graphrag 1.24.0.
 _DETECTION_QUERY = """
 MATCH (d:Document {document_id: $document_id})<-[:FROM_DOCUMENT]-(c:Chunk)
 RETURN c.index AS chunk_index,
@@ -127,14 +113,6 @@ def _detect_failed_chunks(document_id: str) -> tuple[list[dict[str, Any]], int]:
         with driver.session(database=Neo4jConfig.from_env().database) as session:
             rows = list(session.run(_DETECTION_QUERY, document_id=document_id))
     except Exception:
-        # Detection reporting must never fail a successful ingest (mirrors
-        # _count_extraction's best-effort contract): the document is already
-        # committed to the graph, so turning a post-run query blip into
-        # status=error would misreport the ingest and invite callers to
-        # re-submit content (producing duplicate documents). Unknown health
-        # is reported as chunks_total=0 (distinct from a clean ingest's
-        # "0 of N") with an empty failure list; the loud warning keeps the
-        # detection gap diagnosable from server logs.
         logger.warning(
             "add_document: failed-chunk detection query failed; reporting no "
             "chunk health data (document_id=%s)",
@@ -303,9 +281,6 @@ async def add_document(
 
         counts = _count_extraction(kg_pipeline, result, datasource_id)
 
-        # Report the chunks whose extraction silently produced nothing (the
-        # library substitutes an empty graph under on_error="IGNORE") so
-        # callers can tell a clean ingest from a partial one.
         failed_chunks, chunks_total = _detect_failed_chunks(document_id)
 
         if failed_chunks:

@@ -177,9 +177,6 @@ class TestAddDocumentSuccess:
         assert result["source"] == "https://example.com"
         assert result["tags"] == ["test"]
         assert result["title"] == "Test Doc"
-        # Issue #33: the failed-chunk report is always present on success —
-        # an empty list is the clean-ingest health signal, and the key's
-        # presence keeps the response shape stable (stories 4 and 5).
         assert result["failed_chunks"] == []
         assert result["chunks_total"] == 0
 
