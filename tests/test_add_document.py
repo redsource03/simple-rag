@@ -123,7 +123,7 @@ def _store_failing_pipeline() -> MagicMock:
 
 
 @contextmanager
-def _patched_detection(rows: list[Any], chunks_total: int | None = None) -> Iterator[MagicMock]:
+def _patched_detection(rows: list[Any]) -> Iterator[MagicMock]:
     """Patch the detection seam to yield canned query rows.
 
     The mock returns ``(failed_chunks, chunks_total)`` exactly as
@@ -134,28 +134,9 @@ def _patched_detection(rows: list[Any], chunks_total: int | None = None) -> Iter
     directly.
     """
     failed = _build_failed_chunks(rows)
-    mock = MagicMock(return_value=(failed, len(rows) if chunks_total is None else chunks_total))
+    mock = MagicMock(return_value=(failed, len(rows)))
     with patch("simple_rag.tools.add_document._detect_failed_chunks", mock):
         yield mock
-
-
-def _failing_run_result(**kwargs: Any) -> dict[str, Any]:
-    """Run add_document against a pipeline whose run_async raises, and return
-    the tool's error result."""
-    from simple_rag.tools.add_document import add_document
-
-    mock_pipeline = MagicMock()
-    mock_pipeline.run_async = AsyncMock(side_effect=Exception(kwargs.pop("message")))
-    driver = MagicMock()
-    driver.session.return_value.__enter__.return_value.run.return_value = []
-    with (
-        patch(
-            "simple_rag.tools.add_document._get_kg_pipeline",
-            return_value=mock_pipeline,
-        ),
-        patch("simple_rag.tools.add_document._get_driver", return_value=driver),
-    ):
-        return asyncio.run(add_document(**kwargs))
 
 
 def _run_add_document(**kwargs: Any) -> dict[str, Any]:

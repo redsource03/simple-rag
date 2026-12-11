@@ -184,7 +184,7 @@ class TestFailedChunkDetectionOnRealNeo4j:
         with status=success, but the response reports chunk 1 in
         failed_chunks — with its index and a bounded text preview — while
         chunks_total counts both chunks (stories 1, 2, 3, 6, and 18)."""
-        from simple_rag.tools.add_document import add_document
+        from simple_rag.tools.add_document import _TEXT_PREVIEW_LIMIT, add_document
 
         result = await add_document(
             datasource_id="project-plan",
@@ -198,7 +198,7 @@ class TestFailedChunkDetectionOnRealNeo4j:
 
         entry = result["failed_chunks"][0]
         assert entry["index"] == 1
-        assert 0 < len(entry["text_preview"]) <= 200
+        assert 0 < len(entry["text_preview"]) <= _TEXT_PREVIEW_LIMIT
 
     async def test_clean_ingest_reports_empty_failed_chunks(
         self,

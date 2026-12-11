@@ -48,11 +48,9 @@ _LEXICAL_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CH
 
 # Vocabulary targeted by the post-ingestion failed-chunk detection query
 # (issue #33). The detection query itself embeds these literals directly;
-# these constants are the single place the vocabulary is named in the tool,
-# and tests/test_add_document_contract.py pins them (and the query's use of
-# them) against the installed library — an upstream rename of a label or
-# relationship type breaks the contract test, not production's zero-failure
-# reports.
+# these constants name them so the contract tests can pin them (and the
+# query's use of them) against the installed library — an upstream rename
+# breaks the contract test, not production's reports.
 _CHUNK_LABEL = "Chunk"
 _DOCUMENT_LABEL = "Document"
 _CHUNK_TEXT_PROPERTY = "text"
@@ -63,14 +61,12 @@ _CHUNK_INDEX_PROPERTY = "index"
 _TEXT_PREVIEW_LIMIT = 200
 
 # Read-only Cypher run after a successful pipeline run: every Chunk node of
-# the just-ingested Document (membership is only via the FROM_DOCUMENT
-# edge — chunks carry no document_id property), with a flag for whether any
-# entity edge FROM_CHUNK points at it. A chunk whose extraction failed
-# silently gets an empty graph substituted by the library under
-# on_error="IGNORE", so it lands with zero inbound FROM_CHUNK edges — that
-# is exactly what this query reports. Verified against neo4j-graphrag
-# 1.24.0 (LexicalGraphBuilder.create_chunk_node writes the text/index
-# properties; the extractor's failure path substitutes an empty Neo4jGraph).
+# the just-ingested Document (membership is only via the FROM_DOCUMENT edge
+# — chunks carry no document_id property), counting inbound FROM_CHUNK
+# entity edges. A chunk whose extraction failed silently gets an empty graph
+# substituted by the library under on_error="IGNORE", so it lands with zero
+# inbound FROM_CHUNK edges — that is exactly what this query reports.
+# Verified against neo4j-graphrag 1.24.0.
 _DETECTION_QUERY = """
 MATCH (d:Document {document_id: $document_id})<-[:FROM_DOCUMENT]-(c:Chunk)
 RETURN c.index AS chunk_index,
@@ -84,12 +80,12 @@ def _build_failed_chunks(rows: Iterable[Any]) -> list[dict[str, Any]]:
     """Shape detection-query rows into the response's ``failed_chunks`` list.
 
     Pure response shaping (no driver, no Neo4j) so it is unit-testable in
-    isolation: rows without a usable ``inbound_entity_edges`` value are
-    treated as extracted and skipped; previews are bounded to
-    ``_TEXT_PREVIEW_LIMIT`` characters; the list is ordered by chunk index.
+    isolation: rows with a positive inbound count are skipped; previews are
+    bounded to ``_TEXT_PREVIEW_LIMIT`` characters; the list is ordered by
+    chunk index.
 
     Args:
-        rows: Detections query records, each with ``chunk_index``,
+        rows: Detection-query records, each with ``chunk_index``,
             ``chunk_text``, and ``inbound_entity_edges`` fields.
 
     Returns:
@@ -289,10 +285,9 @@ async def add_document(
 
         counts = _count_extraction(kg_pipeline, result, datasource_id)
 
-        # Post-ingestion detection, success path only: find the chunks whose
-        # extraction silently produced nothing (the library substitutes an
-        # empty graph under on_error="IGNORE") and report them so callers can
-        # tell a clean ingest from a partial one.
+        # Report the chunks whose extraction silently produced nothing (the
+        # library substitutes an empty graph under on_error="IGNORE") so
+        # callers can tell a clean ingest from a partial one.
         failed_chunks, chunks_total = _detect_failed_chunks(document_id)
 
         if failed_chunks:
