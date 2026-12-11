@@ -309,8 +309,9 @@ class TestTagsPersistence:
     def test_tags_ride_document_metadata_when_provided(self) -> None:
         """A non-empty tags list is added to the document-metadata dict the
         library merges onto the Document node — the same mechanism that
-        carries ``title`` and ``document_id``, so tags become a first-class,
-        queryable document property (story 1)."""
+        carries ``title`` and ``document_id`` — as a single comma-joined
+        string, because the library's DocumentInfo.metadata accepts only
+        string values (story 1)."""
         mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
@@ -324,7 +325,7 @@ class TestTagsPersistence:
 
         mock_pipeline.run_async.assert_awaited_once()
         metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
-        assert metadata["tags"] == ["adr", "backend"]
+        assert metadata["tags"] == "adr,backend"
         assert result["tags"] == ["adr", "backend"]
 
     def test_metadata_omits_tags_key_when_tags_is_none(self) -> None:
@@ -387,9 +388,8 @@ class TestTagsPersistence:
         )
 
     def test_response_echoes_the_stored_tags(self) -> None:
-        """The success response's tags field matches what was transported
-        into the metadata — the response is an accurate record of the
-        write (story 4)."""
+        """The success response's tags field matches the caller's list —
+        the response is an accurate record of the write (story 4)."""
         mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
         tags = ["adr", "backend", "memory-service"]
@@ -403,7 +403,8 @@ class TestTagsPersistence:
             )
 
         metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
-        assert result["tags"] == metadata["tags"] == tags
+        assert result["tags"] == tags
+        assert metadata["tags"] == ",".join(tags)
 
     def test_source_stays_echo_only(self) -> None:
         """``source`` keeps its current echo-only behavior: it is returned in

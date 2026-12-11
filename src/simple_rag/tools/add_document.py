@@ -235,10 +235,12 @@ async def add_document(
         source: Optional source of the document (URL, file path, author).
         tags: Optional free-form tags for categorizing the document. When a
             non-empty list is provided, the tags are persisted on the
-            Document node as a list property (via document metadata), so
-            future read tools can match documents by tag. Omitted or empty
-            lists leave no tags property on the node (documents ingested
-            before this change simply lack it — no backfill).
+            Document node as a single comma-joined string property (via
+            document metadata — the library's metadata channel carries only
+            string values), so future read tools can match documents by tag.
+            Omitted or empty lists leave no tags property on the node
+            (documents ingested before this change simply lack it — no
+            backfill).
 
     Returns:
         On success:
@@ -270,7 +272,10 @@ async def add_document(
     document_id = str(uuid.uuid4())
     document_metadata: dict[str, Any] = {"title": title, "document_id": document_id}
     if tags:
-        document_metadata["tags"] = list(tags)
+        # The library's DocumentInfo.metadata is Dict[str, str] (verified
+        # against 1.24.0; the contract tests pin it), so tags ride the
+        # metadata merge as a single comma-joined string.
+        document_metadata["tags"] = ",".join(tags)
     try:
         # _get_kg_pipeline validates datasource_id via schema_loader internally
         kg_pipeline = _get_kg_pipeline(datasource_id)

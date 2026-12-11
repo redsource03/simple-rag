@@ -31,7 +31,9 @@ in pyproject.toml is the outer guard.
 
 import inspect
 
+import pytest
 from neo4j_graphrag.experimental.pipeline.config.runner import PipelineRunner
+from pydantic import ValidationError
 from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
 from neo4j_graphrag.experimental.pipeline.pipeline import Pipeline, PipelineResult
 from neo4j_graphrag.experimental.pipeline.stores import ResultStore
@@ -170,11 +172,17 @@ class TestDocumentMetadataMergeContract:
             "properties; add_document's document_id addressing is broken"
         )
 
-    def test_create_document_node_merges_list_valued_metadata(self) -> None:
-        """A list-valued metadata key (``tags``, issue #35) lands on the
-        Document node's properties as a list — the same merge mechanism that
-        carries ``title`` and ``document_id``, so tags ride the existing
-        contract-pinned write path instead of a bespoke one."""
+    def test_create_document_node_merges_string_valued_metadata(self) -> None:
+        """A string-valued metadata key (``tags``, issue #35) lands on the
+        Document node's properties through the same merge that carries
+        ``title`` and ``document_id``.
+
+        The metadata channel only accepts string values — ``DocumentInfo``
+        validates ``metadata`` as ``Dict[str, str]`` — which is why tags are
+        joined into a single comma-separated string on the write side. This
+        test pins both halves of that contract: string values merge, and a
+        list value is rejected (a library upgrade that loosens the type
+        would make this fail loudly, reopening the native-list option)."""
         from neo4j_graphrag.components.lexical_graph import LexicalGraphBuilder
         from neo4j_graphrag.components.types import DocumentInfo
 
@@ -184,15 +192,22 @@ class TestDocumentMetadataMergeContract:
             metadata={
                 "title": "My Doc",
                 "document_id": "abc-123",
-                "tags": ["adr", "backend"],
+                "tags": "adr,backend",
             },
         )
         node = builder.create_document_node(document_info)
 
-        assert node.properties["tags"] == ["adr", "backend"], (
-            "list-valued document metadata no longer lands on the Document "
-            "node's properties; add_document's tag persistence is broken"
+        assert node.properties["tags"] == "adr,backend", (
+            "string-valued document metadata no longer lands on the "
+            "Document node's properties; add_document's tag persistence "
+            "is broken"
         )
+
+        with pytest.raises(ValidationError):
+            DocumentInfo(
+                path="document.txt",
+                metadata={"tags": ["adr", "backend"]},
+            )
 
     def test_document_metadata_is_plumbed_to_inline_text_extractor(self) -> None:
         """The SimpleKGPipeline template passes ``document_metadata`` to the
