@@ -123,8 +123,25 @@ def _detect_failed_chunks(document_id: str) -> tuple[list[dict[str, Any]], int]:
         nodes for the document, so callers can compute a failure rate.
     """
     driver = _get_driver()
-    with driver.session(database=Neo4jConfig.from_env().database) as session:
-        rows = list(session.run(_DETECTION_QUERY, document_id=document_id))
+    try:
+        with driver.session(database=Neo4jConfig.from_env().database) as session:
+            rows = list(session.run(_DETECTION_QUERY, document_id=document_id))
+    except Exception:
+        # Detection reporting must never fail a successful ingest (mirrors
+        # _count_extraction's best-effort contract): the document is already
+        # committed to the graph, so turning a post-run query blip into
+        # status=error would misreport the ingest and invite callers to
+        # re-submit content (producing duplicate documents). Unknown health
+        # is reported as chunks_total=0 (distinct from a clean ingest's
+        # "0 of N") with an empty failure list; the loud warning keeps the
+        # detection gap diagnosable from server logs.
+        logger.warning(
+            "add_document: failed-chunk detection query failed; reporting no "
+            "chunk health data (document_id=%s)",
+            document_id,
+            exc_info=True,
+        )
+        return [], 0
     return _build_failed_chunks(rows), len(rows)
 
 
@@ -254,7 +271,8 @@ async def add_document(
                 "tags": list[str],
                 "message": str,
             }
-        ``chunks_total`` is the count of all Chunk nodes for the document;
+        ``chunks_total`` is the count of all Chunk nodes for the document
+        (0 also covers a failed detection query — see ``_detect_failed_chunks``);
         ``failed_chunks`` lists the chunks whose extraction silently
         produced zero entities (each with its chunk index and a bounded
         text preview), ordered by chunk index — empty when ingestion was

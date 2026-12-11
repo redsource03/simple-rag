@@ -543,6 +543,43 @@ class TestFailedChunksWiring:
         assert "FROM_CHUNK" in _DETECTION_QUERY
         assert "document_id" in _DETECTION_QUERY
 
+    def test_detection_query_failure_degrades_to_no_chunk_health_data(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A detection-query failure must not turn a successful ingest into
+        an error report (mirrors _count_extraction's best-effort contract):
+        the document is already committed to the graph, so the success dict
+        still returns with chunks_total=0/failed_chunks=[] and a loud warning
+        records the detection gap for operators (document_id in context)."""
+        from simple_rag.tools.add_document import add_document
+
+        mock_pipeline = MagicMock()
+        mock_pipeline.run_async = AsyncMock(return_value=MagicMock(run_id="run-1"))
+        driver = MagicMock()
+        driver.session.side_effect = RuntimeError("Neo4j unreachable")
+
+        with (
+            patch(
+                "simple_rag.tools.add_document._get_kg_pipeline",
+                return_value=mock_pipeline,
+            ),
+            patch("simple_rag.tools.add_document._get_driver", return_value=driver),
+            caplog.at_level(logging.WARNING, logger="simple_rag.tools.add_document"),
+        ):
+            result = asyncio.run(
+                add_document(datasource_id="tech-architecture", content="content", title="Doc")
+            )
+
+        assert result["status"] == "success", f"add_document failed: {result.get('error')}"
+        assert result["chunks_total"] == 0
+        assert result["failed_chunks"] == []
+        warning = next(
+            (r for r in caplog.records if "failed-chunk detection query failed" in r.getMessage()),
+            None,
+        )
+        assert warning is not None, "expected a warning naming the detection-query failure"
+        assert result["document_id"] in warning.getMessage()
+
     def test_failed_chunks_are_logged_with_context(self, caplog: pytest.LogCaptureFixture) -> None:
         """A non-empty failed_chunks list emits a WARNING carrying the
         document_id and the failure count/indices, so ingestion problems are
