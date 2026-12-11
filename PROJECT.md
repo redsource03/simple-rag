@@ -31,8 +31,8 @@ The project is deliberately small and opinionated. Current and expected emphasis
 
 - **Schema ecosystem** — grow the catalog of domain schemas (currently: default, project-plan, research-paper, tech-architecture). Ideas that make schemas easier to author, validate, or extend are on-mission.
 - **Retrieval quality** — better query generation from schema vocabulary, smarter traversal (hop budgets, relationship filtering), reranking, and hybrid retrieval ideas.
-- **Ingestion pipeline** — reliability and visibility: deduplication/entity resolution improvements, ingestion metrics, handling larger or multi-format document sources.
-- **Agent ergonomics** — MCP tool surface that is easy for agents to discover and use correctly (clear schemas listing, useful search result shapes).
+- **Ingestion pipeline** — reliability and visibility: deduplication/entity resolution improvements, ingestion metrics, handling larger or multi-format document sources. Document lifecycle is covered by `add_document`/`delete_document` (per-ingest `document_id` identity, cascade delete); natural next steps are surfacing that id in more tools and idempotent re-ingest.
+- **Agent ergonomics** — MCP tool surface that is easy for agents to discover and use correctly (clear schemas listing, useful search result shapes, tool annotations).
 
 Out of scope (unless the owner says otherwise): multi-tenant SaaS features, GUI frontends, fine-tuning custom models, replacing Neo4j or the neo4j-graphrag library.
 
@@ -42,9 +42,10 @@ Out of scope (unless the owner says otherwise): multi-tenant SaaS features, GUI 
 
 | Tool | What it does |
 |------|--------------|
-| `add_document` | Ingests a document into the knowledge graph via SimpleKGPipeline: chunks it, extracts typed entities per schema, embeds and stores chunks, wires entity–chunk–document edges, and deduplicates entities. Tracks dropped chunks (failed validation) as metrics so data loss stays visible. |
-| `search` | Semantic vector search over chunks, then graph augmentation: walks relationships up to `max_hops` using the selected schema's vocabulary to return the parent Document, chunk entities, and neighbor entities. |
-| `list_schemas` | Lists available predefined knowledge-graph schemas so agents can pick the right one per data source. |
+| `add_document` | Ingests a document into the knowledge graph via SimpleKGPipeline: chunks it, extracts typed entities per schema, embeds and stores chunks, wires entity–chunk–document edges, and deduplicates entities. Tracks dropped chunks (failed validation) as metrics so data loss stays visible. Generates a uuid4 `document_id` at ingest time and returns it in the success response — a per-ingest handle for the exact Document node written (ids are properties, not node identity; re-ingests intentionally produce new ids and new nodes, making duplicates distinguishable). Failures are logged with datasource/document_id context. |
+| `search` | Semantic vector search over chunks, then graph augmentation: walks relationships up to `max_hops` using the selected schema's vocabulary to return the parent Document, chunk entities, and neighbor entities. Every result row carries the parent Document's `document_id` (null for legacy documents ingested before id generation). Annotated `readOnlyHint`. |
+| `delete_document` | Removes a document by its `document_id` (the handle returned by `add_document`) in a single transaction: cascade-deletes chunks, entity provenance, orphan-only entities (entities shared with other documents survive entity-resolution merging), and the Document. Unknown or already-deleted ids are a clean not-found no-op; server-enforced transaction timeout (SIMPLE_RAG_DELETE_TX_TIMEOUT, default 300s) prevents a wedged database from pinning pooled connections; latency is logged on the deleted/error paths. Annotated `destructiveHint` + `idempotentHint`. |
+| `list_schemas` | Lists available predefined knowledge-graph schemas so agents can pick the right one per data source. Annotated `readOnlyHint`. |
 
 ### Schemas (in .agents/schemas/)
 
@@ -66,12 +67,10 @@ Out of scope (unless the owner says otherwise): multi-tenant SaaS features, GUI 
 
 ## Current Stats
 
-As of December 2026 (version 0.1.0, first commit 2026-11-19):
+As of December 2026 (version 0.1.0):
 
-- **~33 Python files**, roughly 1,500 lines of source under src/ and ~3,300 lines under tests/ (tests outnumber source ~2:1 — a deliberate contract-test-heavy style).
-- **163 test functions** across three tiers: unit (no infrastructure), integration (ephemeral Neo4j via testcontainers, one per session, skip cleanly without Docker), and LLM-gated (real Ollama calls, opt-in via SIMPLE_RAG_TEST_LLM=1, fail loudly when enabled but unreachable).
-- **Contract tests** pin the graph write shape and the library's extraction-store access seam against neo4j-graphrag, so upstream changes break tests instead of production.
-- **4 schemas**, **3 MCP tools**, **4 architecture decision records** (docs/adr/: integration test strategy, schema-declared vector indexes, default schema typed vocabulary; plus the predefined-schemas ADR referenced in README).
+- **Tests outnumber source** — a deliberate contract-test-heavy style across three tiers: unit (no infrastructure), integration (ephemeral Neo4j via testcontainers, skip cleanly without Docker), and LLM-gated (real Ollama calls, opt-in via SIMPLE_RAG_TEST_LLM=1, fail loudly when enabled but unreachable).
+- **Contract tests** pin the graph write shape, the document-metadata merge behavior, the delete cascade vocabulary, and the library's extraction-store access seam against neo4j-graphrag, so upstream changes break tests instead of production.
 - Toolchain: black (line length 100), pytest with asyncio; single entry point `poetry run pytest`.
 - Issue tracker: GitHub issues on redsource03/simple-rag; specs and workflow documented in docs/agents/.
 

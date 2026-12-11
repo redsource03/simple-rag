@@ -69,6 +69,8 @@ INTERVAL="5m"
 BASE_BRANCH="main"
 INTEGRATION_BRANCH="feature/issue-<n>"
 
+BRANCH_ARGS="--base_branch=${BASE_BRANCH}"
+
 for arg in "$@"; do
     case "$arg" in
         --interval=*)           INTERVAL="${arg#--interval=}" ;;
@@ -80,8 +82,7 @@ for arg in "$@"; do
 done
 
 if [ -z "$BASE_BRANCH" ]; then
-    echo "--base_branch must not be empty" >&2
-    exit 1
+    BRANCH_ARGS=""
 fi
 if [ -z "$INTEGRATION_BRANCH" ]; then
     echo "--integration_branch must not be empty" >&2
@@ -92,11 +93,11 @@ INTERVAL_SECONDS=$(interval_to_seconds "$INTERVAL")
 
 cd "$(dirname "$0")/.."
 
-echo "Orchestrator loop: interval=${INTERVAL} (${INTERVAL_SECONDS}s), base_branch=${BASE_BRANCH}, integration_branch=${INTEGRATION_BRANCH}"
+echo "Orchestrator loop: interval=${INTERVAL} (${INTERVAL_SECONDS}s), ${BRANCH_ARGS}, integration_branch=${INTEGRATION_BRANCH}"
 
 while true; do
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] === Running issue-orchestrator (base=$BASE_BRANCH, branch=$INTEGRATION_BRANCH) ==="
-    opencode run  --model local/qwen-coder#low "@issue-orchestrator --base_branch=$BASE_BRANCH --integration_branch=$INTEGRATION_BRANCH"
+    opencode run  --model local/qwen-coder#low "@issue-orchestrator $BRANCH_ARGS --integration_branch=$INTEGRATION_BRANCH"
     echo ""
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] === Done. Sleeping ${INTERVAL_SECONDS}s ==="
     sleep "$INTERVAL_SECONDS"
