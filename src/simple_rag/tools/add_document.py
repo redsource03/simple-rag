@@ -233,7 +233,12 @@ async def add_document(
         content: The full document content to process.
         title: A descriptive title for the document.
         source: Optional source of the document (URL, file path, author).
-        tags: Optional tags for categorizing the document.
+        tags: Optional free-form tags for categorizing the document. When a
+            non-empty list is provided, the tags are persisted on the
+            Document node as a list property (via document metadata), so
+            future read tools can match documents by tag. Omitted or empty
+            lists leave no tags property on the node (documents ingested
+            before this change simply lack it — no backfill).
 
     Returns:
         On success:
@@ -263,6 +268,9 @@ async def add_document(
             }
     """
     document_id = str(uuid.uuid4())
+    document_metadata: dict[str, Any] = {"title": title, "document_id": document_id}
+    if tags:
+        document_metadata["tags"] = list(tags)
     try:
         # _get_kg_pipeline validates datasource_id via schema_loader internally
         kg_pipeline = _get_kg_pipeline(datasource_id)
@@ -273,10 +281,12 @@ async def add_document(
         # into the node properties) — the search tool's retrieval query reads
         # doc.title back out, so without this every result row would carry
         # document_title=None. The per-ingest document_id rides the same
-        # mechanism, landing on the node as a directly queryable property.
+        # mechanism, landing on the node as a directly queryable property,
+        # as do the caller's tags when a non-empty list is supplied (issue
+        # #35: omitted and empty lists both leave no tags property).
         result = await kg_pipeline.run_async(
             text=content,
-            document_metadata={"title": title, "document_id": document_id},
+            document_metadata=document_metadata,
         )
 
         counts = _count_extraction(kg_pipeline, result, datasource_id)

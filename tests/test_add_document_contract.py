@@ -170,6 +170,30 @@ class TestDocumentMetadataMergeContract:
             "properties; add_document's document_id addressing is broken"
         )
 
+    def test_create_document_node_merges_list_valued_metadata(self) -> None:
+        """A list-valued metadata key (``tags``, issue #35) lands on the
+        Document node's properties as a list — the same merge mechanism that
+        carries ``title`` and ``document_id``, so tags ride the existing
+        contract-pinned write path instead of a bespoke one."""
+        from neo4j_graphrag.components.lexical_graph import LexicalGraphBuilder
+        from neo4j_graphrag.components.types import DocumentInfo
+
+        builder = LexicalGraphBuilder()
+        document_info = DocumentInfo(
+            path="document.txt",
+            metadata={
+                "title": "My Doc",
+                "document_id": "abc-123",
+                "tags": ["adr", "backend"],
+            },
+        )
+        node = builder.create_document_node(document_info)
+
+        assert node.properties["tags"] == ["adr", "backend"], (
+            "list-valued document metadata no longer lands on the Document "
+            "node's properties; add_document's tag persistence is broken"
+        )
+
     def test_document_metadata_is_plumbed_to_inline_text_extractor(self) -> None:
         """The SimpleKGPipeline template passes ``document_metadata`` to the
         extractor as ``document_info.metadata`` for inline text — the path

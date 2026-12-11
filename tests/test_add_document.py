@@ -9,6 +9,9 @@ Covers:
 - Tags/source default handling
 - document_id: a uuid4 identity generated per ingest, returned in the
   success dict and transported through document_metadata (issue #27)
+- Tags persistence: the caller's tags ride the same document_metadata
+  mechanism onto the Document node when a non-empty list is supplied;
+  omitted and empty lists both leave no tags property (issue #35)
 - Failed-chunk detection: response shaping from detection-query rows and
   wiring of chunks_total/failed_chunks into the success response
   (issue #33)
@@ -295,6 +298,131 @@ class TestDocumentIdIdentity:
         metadata = call.kwargs["document_metadata"]
         assert metadata["document_id"] == result["document_id"]
         assert metadata["title"] == "Doc"
+
+
+# ---------------------------------------------------------------------------
+# Tags persistence (issue #35)
+# ---------------------------------------------------------------------------
+
+
+class TestTagsPersistence:
+    def test_tags_ride_document_metadata_when_provided(self) -> None:
+        """A non-empty tags list is added to the document-metadata dict the
+        library merges onto the Document node — the same mechanism that
+        carries ``title`` and ``document_id``, so tags become a first-class,
+        queryable document property (story 1)."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with _patched_pipeline(mock_pipeline):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+                tags=["adr", "backend"],
+            )
+
+        mock_pipeline.run_async.assert_awaited_once()
+        metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
+        assert metadata["tags"] == ["adr", "backend"]
+        assert result["tags"] == ["adr", "backend"]
+
+    def test_metadata_omits_tags_key_when_tags_is_none(self) -> None:
+        """When tags is None, the metadata dict carries no tags key at all —
+        the Document node gets no tags property, and the response echoes the
+        empty-list default (stories 2 and 3)."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with _patched_pipeline(mock_pipeline):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+                tags=None,
+            )
+
+        metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
+        assert "tags" not in metadata
+        assert result["tags"] == []
+
+    def test_metadata_omits_tags_key_when_tags_is_empty_list(self) -> None:
+        """An empty tags list behaves exactly like omitted tags: no tags key
+        in the metadata, no property on the node (story 3)."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with _patched_pipeline(mock_pipeline):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+                tags=[],
+            )
+
+        metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
+        assert "tags" not in metadata
+        assert result["tags"] == []
+
+    def test_untagged_ingest_keeps_base_metadata_shape(self) -> None:
+        """Without tags, the metadata is unchanged from the pre-#35 shape
+        (only title and document_id) — an untagged ingest carries no
+        empty-list artifact (story 2)."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with _patched_pipeline(mock_pipeline):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="Hello world",
+                title="Hello",
+            )
+
+        mock_pipeline.run_async.assert_awaited_once_with(
+            text="Hello world",
+            document_metadata={
+                "title": "Hello",
+                "document_id": result["document_id"],
+            },
+        )
+
+    def test_response_echoes_the_stored_tags(self) -> None:
+        """The success response's tags field matches what was transported
+        into the metadata — the response is an accurate record of the
+        write (story 4)."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+        tags = ["adr", "backend", "memory-service"]
+
+        with _patched_pipeline(mock_pipeline):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+                tags=tags,
+            )
+
+        metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
+        assert result["tags"] == metadata["tags"] == tags
+
+    def test_source_stays_echo_only(self) -> None:
+        """``source`` keeps its current echo-only behavior: it is returned in
+        the response but never enters the document metadata (owner decision,
+        2026-12-12 — issue #35 deliberately does not touch it)."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with _patched_pipeline(mock_pipeline):
+            result = _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+                source="https://example.com",
+            )
+
+        metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
+        assert "source" not in metadata
+        assert result["source"] == "https://example.com"
 
 
 # ---------------------------------------------------------------------------
