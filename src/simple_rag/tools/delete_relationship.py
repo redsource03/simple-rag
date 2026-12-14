@@ -7,19 +7,17 @@ clean no-op (``not-found``), so curation scripts are idempotent.
 """
 
 import logging
-import re
 from typing import Any, Optional
 
 from fastmcp import FastMCP
 
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
+from simple_rag.tools.curation import validate_identifier
 
 logger = logging.getLogger(__name__)
 
 _mcp_server: Optional[FastMCP] = None
-
-_IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
 
 _DELETE_RELATIONSHIP_QUERY_TEMPLATE = """
 MATCH (:__Entity__:{from_type} {{name: $from_name}})-[r:{rel_type}]->(:__Entity__:{to_type} {{name: $to_name}})
@@ -49,11 +47,7 @@ def set_mcp_server(server: FastMCP) -> None:
 def _delete_relationship_query(from_type: str, rel_type: str, to_type: str) -> str:
     """The single-edge delete query, interpolated from validated identifiers."""
     for token, kind in ((from_type, "from_type"), (rel_type, "rel_type"), (to_type, "to_type")):
-        if not _IDENTIFIER_PATTERN.fullmatch(token):
-            raise ValueError(
-                f"Invalid {kind} {token!r}: not a valid Cypher identifier "
-                "(letters, digits, underscore; must not start with '__')."
-            )
+        validate_identifier(token, kind)
     return _DELETE_RELATIONSHIP_QUERY_TEMPLATE.format(
         from_type=from_type, rel_type=rel_type, to_type=to_type
     )

@@ -9,20 +9,17 @@ identity every curation tool keys on.
 """
 
 import logging
-import re
 from typing import Any, Optional
 
 from fastmcp import FastMCP
 
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
-from simple_rag.tools.curation import validate_schema_vocabulary
+from simple_rag.tools.curation import validate_identifier, validate_schema_vocabulary
 
 logger = logging.getLogger(__name__)
 
 _mcp_server: Optional[FastMCP] = None
-
-_IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
 
 _UPSERT_RELATIONSHIP_QUERY_TEMPLATE = """
 MERGE (a:__Entity__:{from_type} {{name: $from_name}})
@@ -55,11 +52,7 @@ def _upsert_relationship_query(from_type: str, to_type: str, rel_type: str) -> s
     injection through a label slot.
     """
     for token, kind in ((from_type, "from_type"), (to_type, "to_type"), (rel_type, "rel_type")):
-        if not _IDENTIFIER_PATTERN.fullmatch(token):
-            raise ValueError(
-                f"Invalid {kind} {token!r}: not a valid Cypher identifier "
-                "(letters, digits, underscore; must not start with '__')."
-            )
+        validate_identifier(token, kind)
     return _UPSERT_RELATIONSHIP_QUERY_TEMPLATE.format(
         from_type=from_type, to_type=to_type, rel_type=rel_type
     )

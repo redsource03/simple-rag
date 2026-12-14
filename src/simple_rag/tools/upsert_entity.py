@@ -14,7 +14,6 @@ verdicts come back as ``possible_duplicates`` for a human (or a follow-up
 """
 
 import logging
-import re
 from typing import Any, Optional
 
 from fastmcp import FastMCP
@@ -22,20 +21,15 @@ from fastmcp import FastMCP
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.tools.curation import (
-    ENTITY_MARKER_LABEL,
-    _cypher_normalized_name,
     fetch_candidate_pool,
     normalize_name,
     run_duplicate_judgment,
+    validate_identifier,
 )
 
 logger = logging.getLogger(__name__)
 
 _mcp_server: Optional[FastMCP] = None
-
-# Strict Cypher identifier pattern for Node Type labels interpolated into
-# Cypher (same rule the query generator enforces for schema vocabulary).
-_IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
 
 _UPSERT_QUERY_TEMPLATE = """
 MERGE (e:__Entity__:{node_type} {{name: $name}})
@@ -65,11 +59,7 @@ def _upsert_entity_query(node_type: str) -> str:
     The Node Type label is validated against the loaded Schema before the
     query is built (curation cannot smuggle arbitrary labels into Cypher).
     """
-    if not _IDENTIFIER_PATTERN.fullmatch(node_type):
-        raise ValueError(
-            f"Invalid node_type {node_type!r}: not a valid Cypher identifier "
-            "(letters, digits, underscore; must not start with '__')."
-        )
+    validate_identifier(node_type, "node_type")
     return _UPSERT_QUERY_TEMPLATE.format(node_type=node_type)
 
 
@@ -152,10 +142,9 @@ async def upsert_entity(
             )
 
         logger.info(
-            "upsert_entity: %s %r (node_type=%r, %d possible duplicates)",
-            "canonical entity upserted",
-            name,
+            "upsert_entity: canonical entity %s:%r upserted (%d possible duplicates)",
             node_type,
+            name,
             len(possible_duplicates),
         )
         return {

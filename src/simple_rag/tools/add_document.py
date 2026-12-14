@@ -129,7 +129,7 @@ def _fetch_graph_delta(document_id: str) -> dict[str, list[dict[str, Any]]]:
             rows = list(session.run(_DELTA_QUERY, document_id=document_id))
     except Exception:
         logger.warning(
-            "add_document: graph-delta query failed; reporting no delta " "(document_id=%s)",
+            "add_document: graph-delta query failed; reporting no delta (document_id=%s)",
             document_id,
             exc_info=True,
         )

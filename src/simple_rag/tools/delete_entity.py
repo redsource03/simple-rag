@@ -9,20 +9,17 @@ idempotent.
 """
 
 import logging
-import re
 from typing import Any, Optional
 
 from fastmcp import FastMCP
 
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
-from simple_rag.tools.curation import normalize_name
+from simple_rag.tools.curation import _cypher_normalized_name, normalize_name, validate_identifier
 
 logger = logging.getLogger(__name__)
 
 _mcp_server: Optional[FastMCP] = None
-
-_IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
 
 _DELETE_ENTITY_QUERY_TEMPLATE = """
 MATCH (e:__Entity__:{node_type})
@@ -54,13 +51,7 @@ def set_mcp_server(server: FastMCP) -> None:
 
 def _delete_entity_query(node_type: str) -> str:
     """The cascade-delete query for *node_type*, interpolated as a validated label."""
-    from simple_rag.tools.curation import _cypher_normalized_name
-
-    if not _IDENTIFIER_PATTERN.fullmatch(node_type):
-        raise ValueError(
-            f"Invalid node_type {node_type!r}: not a valid Cypher identifier "
-            "(letters, digits, underscore; must not start with '__')."
-        )
+    validate_identifier(node_type, "node_type")
     return _DELETE_ENTITY_QUERY_TEMPLATE.format(
         node_type=node_type,
         normalize=_cypher_normalized_name("e.name"),
@@ -136,7 +127,7 @@ async def delete_entity(node_type: str, name: str) -> dict[str, Any]:
             "node_type": node_type,
             "name": name,
             "entities_deleted": entities_deleted,
-            "message": (f"Deleted {entities_deleted} entity node(s) and all attached edges."),
+            "message": f"Deleted {entities_deleted} entity node(s) and all attached edges.",
         }
 
     except Exception as exc:

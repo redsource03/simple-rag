@@ -31,7 +31,6 @@ from simple_rag.tools.curation import (
     normalize_name,
     run_duplicate_judgment,
 )
-from simple_rag.schema_loader import load_schema
 
 logger = logging.getLogger(__name__)
 

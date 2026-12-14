@@ -22,6 +22,8 @@ they share:
   The judge only produces reports — it never writes to the graph.
 - ``validate_schema_vocabulary`` — the Schema check upsert_relationship
   enforces before writing an edge.
+- ``validate_identifier`` — the Cypher-identifier guard for labels and
+  relationship types interpolated into queries.
 - ``merge_nodes`` — the reattach/alias/stamp/delete cascade merge_entity
   performs on the graph.
 
@@ -118,6 +120,24 @@ def _cypher_normalized_name(expr: str) -> str:
     for _ in range(8):
         collapsed = f"replace({collapsed}, '  ', ' ')"
     return f"trim({collapsed})"
+
+
+def validate_identifier(token: str, kind: str) -> str:
+    """Validate that *token* is safe to interpolate into Cypher as *kind*.
+
+    Labels and relationship types are interpolated into query text, so every
+    such token must be a strict identifier (same rule the query generator
+    enforces for schema vocabulary).
+
+    Raises:
+        ValueError: If the token is not a valid Cypher identifier.
+    """
+    if not _IDENTIFIER_PATTERN.fullmatch(token):
+        raise ValueError(
+            f"Invalid {kind} {token!r}: not a valid Cypher identifier "
+            "(letters, digits, underscore; must not start with '__')."
+        )
+    return token
 
 
 def validate_schema_vocabulary(datasource_id: str, node_type: str, relationship_type: str) -> None:
@@ -253,7 +273,7 @@ async def _default_judge(candidates: list[dict[str, Any]], curated_name: str) ->
         return {"judgments": judgments, "judge_status": "ok"}
     except Exception:
         logger.warning(
-            "duplicate-judgment LLM call failed; candidate judgments will be " "reported as unsure",
+            "duplicate-judgment LLM call failed; reporting candidate judgments as unsure",
             exc_info=True,
         )
         return {"judgments": [], "judge_status": "error"}
@@ -415,11 +435,7 @@ def merge_nodes(
     DELETEd. Returns ``{"sources_deleted": int, "edges_reattached": int}``
     (zeros when the target does not exist).
     """
-    if not _IDENTIFIER_PATTERN.fullmatch(node_type):
-        raise ValueError(
-            f"Invalid node_type {node_type!r}: not a valid Cypher identifier "
-            "(letters, digits, underscore; must not start with '__')."
-        )
+    validate_identifier(node_type, "node_type")
     driver = _get_driver()
     base_params = {
         "target_name": target_name,
@@ -429,10 +445,7 @@ def merge_nodes(
     sources_deleted = 0
     with driver.session(database=Neo4jConfig.from_env().database) as session:
         for rel_type in relationship_types:
-            if not _IDENTIFIER_PATTERN.fullmatch(rel_type):
-                raise ValueError(
-                    f"Invalid relationship_type {rel_type!r}: not a valid Cypher identifier."
-                )
+            validate_identifier(rel_type, "relationship_type")
             params = {**base_params, "reltype": rel_type}
             for template in (_REATTACH_OUTGOING_TEMPLATE, _REATTACH_INCOMING_TEMPLATE):
                 query = template.format(target_label=node_type, reltype=rel_type)
