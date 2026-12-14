@@ -118,8 +118,9 @@ class TestUpsertEntityIntegration:
     async def test_upsert_updates_description_not_name(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
-        """A repeated upsert updates the description and never fails; the
-        stored name is the caller's raw string (stories 3-4)."""
+        """A repeated upsert resolves the variant spelling to the same
+        canonical node, updates its description, and never fails; the
+        stored name is the first-seen raw string (stories 3-4)."""
         from simple_rag.tools.upsert_entity import upsert_entity
 
         await upsert_entity(node_type="Organization", name="Facebook", description="first")
@@ -133,16 +134,17 @@ class TestUpsertEntityIntegration:
                 "MATCH (e:__Entity__:Organization) WHERE e.name IN ['Facebook', 'facebook'] "
                 "RETURN e.name AS name, e.description AS description"
             ).data()
-        descriptions = {row["name"]: row["description"] for row in record}
-        # The MERGE matches on the raw name, so both spellings can coexist
-        # until merged; each carries the latest description it was given.
-        assert descriptions.get("facebook") == "refined"
+        # One identity, one node: the variant spelling resolved to the
+        # existing canonical node, which now carries the refined description.
+        assert len(record) == 1
+        assert record[0]["name"] == "Facebook"
+        assert record[0]["description"] == "refined"
 
     async def test_upsert_normalizes_for_lookup(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
-        """The duplicate check normalizes names: 'FaceBook' and 'facebook'
-        resolve to one canonical node (story 3)."""
+        """The identity lookup normalizes names: 'FaceBook' and 'facebook'
+        resolve to ONE canonical node, not two (story 3)."""
         from simple_rag.tools.upsert_entity import upsert_entity
 
         _seed_entity(graph_driver, "Organization", "FaceBook")
@@ -151,9 +153,12 @@ class TestUpsertEntityIntegration:
         )
 
         assert result["status"] == "success"
-        # The upsert MERGE'd a node keyed on the raw name 'facebook'; the
-        # pre-seeded 'FaceBook' variant is reported, not auto-merged (story 7).
-        assert _entity_count(graph_driver, "Organization", "facebook") == 1
+        # The normalized lookup matched the pre-seeded 'FaceBook' variant,
+        # so the upsert updated it instead of creating a second node; the
+        # variant is never auto-merged away (story 7).
+        assert _entity_count(graph_driver, "Organization", "FaceBook") == 1
+        assert _entity_count(graph_driver, "Organization", "facebook") == 0
+        assert _canonical_of(graph_driver, "Organization", "FaceBook") is True
 
     async def test_duplicate_report_never_merges(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
@@ -171,10 +176,11 @@ class TestUpsertEntityIntegration:
 
         assert result["status"] == "success"
         # The seeded variant normalizes to the same key as the curated
-        # name, so it is filtered out as the same identity — no report.
+        # name — one identity, resolved by the upsert itself — so it is
+        # not a duplicate candidate and no report entry remains.
         assert result["possible_duplicates"] == []
         assert _entity_count(graph_driver, "Organization", "facebook") == 1
-        assert _entity_count(graph_driver, "Organization", "FaceBook") == 1
+        assert _entity_count(graph_driver, "Organization", "FaceBook") == 0
 
     async def test_cross_label_candidate_flagged(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
@@ -490,6 +496,32 @@ class TestUpsertRelationshipIntegration:
 
         assert result["status"] == "success"
         assert result["endpoints_created"] == 2
+        assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
+
+    async def test_variant_endpoint_is_not_duplicated(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """An endpoint stored under a variant spelling resolves through the
+        normalized identity lookup: the edge wires to the existing node and
+        no second endpoint node is created (stories 3, 9-10)."""
+        from simple_rag.tools.upsert_relationship import upsert_relationship
+
+        _seed_entity(graph_driver, "Task", "Alpha Task")
+        _seed_entity(graph_driver, "Milestone", "Beta Milestone")
+
+        result = await upsert_relationship(
+            datasource_id="project-plan",
+            from_name="alpha task",
+            from_type="Task",
+            to_name="beta milestone",
+            to_type="Milestone",
+            relationship_type="CONTAINS",
+        )
+
+        assert result["status"] == "success"
+        assert result["endpoints_created"] == 0
+        assert _entity_count(graph_driver, "Task", "Alpha Task") == 1
+        assert _entity_count(graph_driver, "Task", "alpha task") == 0
         assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
 
     async def test_idempotent_no_duplicate_edges(
