@@ -446,10 +446,9 @@ def merge_nodes(
     with driver.session(database=Neo4jConfig.from_env().database) as session:
         for rel_type in relationship_types:
             validate_identifier(rel_type, "relationship_type")
-            params = {**base_params, "reltype": rel_type}
             for template in (_REATTACH_OUTGOING_TEMPLATE, _REATTACH_INCOMING_TEMPLATE):
                 query = template.format(target_label=node_type, reltype=rel_type)
-                record = session.run(query, **params).single()
+                record = session.run(query, **base_params).single()
                 if record is not None:
                     edges_reattached += int(record["reattached"] or 0)
         record = session.run(

@@ -238,34 +238,36 @@ class TestMergeEntityIntegration:
         absorbed names land in aliases, sources vanish, survivor is stamped
         canonical (stories 14-17, 19).
 
-        "Facebook" (canonical) and "FaceBook" share one normalized identity,
-        so both are merge sources; the canonical one is the survivor.
+        "Alpha Task" (canonical) and "alpha task" share one normalized
+        identity, so both are merge sources; the canonical one is the
+        survivor. The edge types are project-plan schema types so the
+        schema-vocabulary-bounded reattach scan considers them.
         """
         from simple_rag.tools.merge_entity import merge_entity
 
         with graph_driver.session(database="neo4j") as session:
             session.run(
                 """
-                CREATE (facebook:__Entity__:Organization {name: 'Facebook', canonical: true})
-                CREATE (fb:__Entity__:Organization {name: 'FaceBook'})
-                CREATE (platform:__Entity__:Organization {name: 'Platform'})
-                CREATE (fb)-[:RELATES_TO]->(platform)
-                CREATE (facebook)-[:RELATES_TO]->(platform)
+                CREATE (task:__Entity__:Task {name: 'Alpha Task', canonical: true})
+                CREATE (fb:__Entity__:Task {name: 'alpha task'})
+                CREATE (ms:__Entity__:Milestone {name: 'Beta Milestone'})
+                CREATE (fb)-[:CONTAINS]->(ms)
+                CREATE (task)-[:CONTAINS]->(ms)
                 """
             )
         set_entity_judge(_fake_judge(set(), verdict="different"))
 
-        result = await merge_entity(entity_name="FaceBook", node_type="Organization")
+        result = await merge_entity(entity_name="alpha task", node_type="Task")
 
         assert result["status"] == "merged", result
-        assert result["target"] == {"name": "Facebook", "node_type": "Organization"}
-        assert _entity_count(graph_driver, "Organization", "FaceBook") == 0
-        assert _canonical_of(graph_driver, "Organization", "Facebook") is True
-        assert _aliases_of(graph_driver, "Organization", "Facebook") == ["FaceBook"]
-        # The source's edge to Platform conflicts with the survivor's
+        assert result["target"] == {"name": "Alpha Task", "node_type": "Task"}
+        assert _entity_count(graph_driver, "Task", "alpha task") == 0
+        assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
+        assert _aliases_of(graph_driver, "Task", "Alpha Task") == ["alpha task"]
+        # The source's edge to Beta Milestone conflicts with the survivor's
         # existing edge of the same type to the same endpoint: the
         # survivor's curated edge wins and the duplicate is dropped.
-        assert _edge_count(graph_driver, "Facebook", "RELATES_TO", "Platform") == 1
+        assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
 
     async def test_merge_reattaches_non_conflicting_edges(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
@@ -277,19 +279,19 @@ class TestMergeEntityIntegration:
         with graph_driver.session(database="neo4j") as session:
             session.run(
                 """
-                CREATE (facebook:__Entity__:Organization {name: 'Facebook', canonical: true})
-                CREATE (fb:__Entity__:Organization {name: 'FaceBook'})
-                CREATE (platform:__Entity__:Organization {name: 'Platform'})
-                CREATE (fb)-[:RELATES_TO]->(platform)
+                CREATE (task:__Entity__:Task {name: 'Alpha Task', canonical: true})
+                CREATE (fb:__Entity__:Task {name: 'alpha task'})
+                CREATE (ms:__Entity__:Milestone {name: 'Beta Milestone'})
+                CREATE (fb)-[:CONTAINS]->(ms)
                 """
             )
         set_entity_judge(_fake_judge(set(), verdict="different"))
 
-        result = await merge_entity(entity_name="FaceBook", node_type="Organization")
+        result = await merge_entity(entity_name="alpha task", node_type="Task")
 
         assert result["status"] == "merged", result
         assert result["edges_reattached"] == 1
-        assert _edge_count(graph_driver, "Facebook", "RELATES_TO", "Platform") == 1
+        assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
 
     async def test_merge_auto_merges_into_unique_canonical_candidate(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
@@ -301,18 +303,18 @@ class TestMergeEntityIntegration:
         with graph_driver.session(database="neo4j") as session:
             session.run(
                 """
-                CREATE (canonical:__Entity__:Organization {name: 'Facebook', canonical: true})
-                CREATE (variant:__Entity__:Organization {name: 'Faceboook'})
+                CREATE (canonical:__Entity__:Task {name: 'Alpha Task', canonical: true})
+                CREATE (variant:__Entity__:Task {name: 'Alpa Task'})
                 """
             )
         set_entity_judge(_fake_judge({0}, verdict="same"))
 
-        result = await merge_entity(entity_name="Faceboook", node_type="Organization")
+        result = await merge_entity(entity_name="Alpa Task", node_type="Task")
 
         assert result["status"] == "merged", result
-        assert result["target"] == {"name": "Facebook", "node_type": "Organization"}
-        assert _entity_count(graph_driver, "Organization", "Faceboook") == 0
-        assert _aliases_of(graph_driver, "Organization", "Facebook") == ["Faceboook"]
+        assert result["target"] == {"name": "Alpha Task", "node_type": "Task"}
+        assert _entity_count(graph_driver, "Task", "Alpa Task") == 0
+        assert _aliases_of(graph_driver, "Task", "Alpha Task") == ["Alpa Task"]
 
     async def test_merge_refuses_on_ambiguity(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
@@ -324,19 +326,19 @@ class TestMergeEntityIntegration:
         with graph_driver.session(database="neo4j") as session:
             session.run(
                 """
-                CREATE (:__Entity__:Organization {name: 'Facebook', canonical: true})
-                CREATE (:__Entity__:Organization {name: 'FaceBook', canonical: true})
-                CREATE (:__Entity__:Organization {name: 'Faceboook'})
+                CREATE (:__Entity__:Task {name: 'Alpha Task', canonical: true})
+                CREATE (:__Entity__:Task {name: 'alpha task', canonical: true})
+                CREATE (:__Entity__:Task {name: 'Alpa Task'})
                 """
             )
         set_entity_judge(_fake_judge(set(), verdict="same"))
 
-        result = await merge_entity(entity_name="Facebook", node_type="Organization")
+        result = await merge_entity(entity_name="Alpha Task", node_type="Task")
 
         assert result["status"] == "refused", result
         assert len(result["candidates"]) == 1
-        assert _entity_count(graph_driver, "Organization", "Facebook") == 1
-        assert _entity_count(graph_driver, "Organization", "FaceBook") == 1
+        assert _entity_count(graph_driver, "Task", "Alpha Task") == 1
+        assert _entity_count(graph_driver, "Task", "alpha task") == 1
 
     async def test_merge_stamps_survivor_and_keeps_canonical(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
@@ -350,16 +352,16 @@ class TestMergeEntityIntegration:
         with graph_driver.session(database="neo4j") as session:
             session.run(
                 """
-                CREATE (canonical:__Entity__:Organization {name: 'Facebook', canonical: true})
-                CREATE (variant:__Entity__:Organization {name: 'Faceboook'})
+                CREATE (canonical:__Entity__:Task {name: 'Alpha Task', canonical: true})
+                CREATE (variant:__Entity__:Task {name: 'Alpa Task'})
                 """
             )
         set_entity_judge(_fake_judge({0}, verdict="same"))
 
-        result = await merge_entity(entity_name="Faceboook", node_type="Organization")
+        result = await merge_entity(entity_name="Alpa Task", node_type="Task")
 
         assert result["status"] == "merged", result
-        assert _canonical_of(graph_driver, "Organization", "Facebook") is True
+        assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
 
 
 # ---------------------------------------------------------------------------
