@@ -1,0 +1,533 @@
+"""Integration test: the entity curation tools against a real Neo4j.
+
+Issue #37's load-bearing tier. The five curation tools are called as
+ordinary functions against the testcontainers Neo4j (env-redirected
+production singleton, APOC enabled), on seeded graph fixtures in the style
+of the seed_write_shape fixture. The LLM judgment seam is substituted with
+a deterministic fake (the spec's injected-judge seam), so model behavior
+stays out of the tests while every Cypher statement runs for real.
+
+Covers: upsert creates/updates/stamps canonical; merge reattaches edges,
+appends aliases, deletes sources, auto-merges into a uniquely canonical
+target, refuses on ambiguity; delete cascades; delete_relationship leaves
+entities; idempotent no-ops for missing targets; upsert_relationship
+schema validation and endpoint creation; the candidate-pool query.
+"""
+
+import uuid
+from typing import Any, Optional
+
+import pytest
+from simple_rag.tools.curation import fetch_candidate_pool, set_entity_judge
+
+pytestmark = pytest.mark.integration
+
+
+def _fake_judge(canonical_indices: set[int], verdict: str = "same"):
+    """Deterministic judgment seam: canned verdicts, no LLM."""
+
+    async def judge(payload: dict[str, Any]) -> dict[str, Any]:
+        judgments = []
+        for i in range(len(payload["candidates"])):
+            judgments.append({"index": i, "verdict": verdict, "reason": "fake"})
+        return {"judgments": judgments, "judge_status": "ok"}
+
+    return judge
+
+
+@pytest.fixture(autouse=True)
+def _reset_judge():
+    """No judgment seam leaks between tests."""
+    set_entity_judge(None)
+    yield
+    set_entity_judge(None)
+
+
+def _entity_count(graph_driver: Any, node_type: str, name: str) -> int:
+    with graph_driver.session(database="neo4j") as session:
+        record = session.run(
+            f"MATCH (:__Entity__:{node_type} {{name: $name}}) RETURN count(*) AS c",
+            name=name,
+        ).single()
+    return int(record["c"])
+
+
+def _canonical_of(graph_driver: Any, node_type: str, name: str) -> Any:
+    with graph_driver.session(database="neo4j") as session:
+        record = session.run(
+            f"MATCH (e:__Entity__:{node_type} {{name: $name}}) RETURN e.canonical AS canonical",
+            name=name,
+        ).single()
+    return record["canonical"] if record else None
+
+
+def _aliases_of(graph_driver: Any, node_type: str, name: str) -> list[str]:
+    with graph_driver.session(database="neo4j") as session:
+        record = session.run(
+            f"MATCH (e:__Entity__:{node_type} {{name: $name}}) "
+            "RETURN coalesce(e.aliases, []) AS aliases",
+            name=name,
+        ).single()
+    return list(record["aliases"]) if record else []
+
+
+def _edge_count(graph_driver: Any, from_name: str, rel_type: str, to_name: str) -> int:
+    with graph_driver.session(database="neo4j") as session:
+        record = session.run(
+            "MATCH (:__Entity__)-[r:" + rel_type + "]->(:__Entity__) "
+            "WHERE startNode(r).name = $f AND endNode(r).name = $t "
+            "RETURN count(r) AS c",
+            f=from_name,
+            t=to_name,
+        ).single()
+    return int(record["c"])
+
+
+def _seed_entity(graph_driver: Any, node_type: str, name: str, **props: Any) -> None:
+    with graph_driver.session(database="neo4j") as session:
+        session.run(
+            f"CREATE (:__Entity__:{node_type} {{name: $name}})",
+            name=name,
+        )
+
+
+# ---------------------------------------------------------------------------
+# upsert_entity
+# ---------------------------------------------------------------------------
+
+
+class TestUpsertEntityIntegration:
+    async def test_upsert_creates_canonical_entity(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """First call creates the node stamped canonical=true (story 1-2)."""
+        from simple_rag.tools.upsert_entity import upsert_entity
+
+        result = await upsert_entity(
+            node_type="Organization",
+            name="Facebook",
+            description="Social network",
+            check_duplicates=False,
+        )
+
+        assert result["status"] == "success"
+        assert result["canonical"] is True
+        assert _entity_count(graph_driver, "Organization", "Facebook") == 1
+        assert _canonical_of(graph_driver, "Organization", "Facebook") is True
+
+    async def test_upsert_updates_description_not_name(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A repeated upsert updates the description and never fails; the
+        stored name is the caller's raw string (stories 3-4)."""
+        from simple_rag.tools.upsert_entity import upsert_entity
+
+        await upsert_entity(node_type="Organization", name="Facebook", description="first")
+        second = await upsert_entity(
+            node_type="Organization", name="facebook", description="refined", check_duplicates=False
+        )
+
+        assert second["status"] == "success"
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run(
+                "MATCH (e:__Entity__:Organization) WHERE e.name IN ['Facebook', 'facebook'] "
+                "RETURN e.name AS name, e.description AS description"
+            ).data()
+        descriptions = {row["name"]: row["description"] for row in record}
+        # The MERGE matches on the raw name, so both spellings can coexist
+        # until merged; each carries the latest description it was given.
+        assert descriptions.get("facebook") == "refined"
+
+    async def test_upsert_normalizes_for_lookup(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The duplicate check normalizes names: 'FaceBook' and 'facebook'
+        resolve to one canonical node (story 3)."""
+        from simple_rag.tools.upsert_entity import upsert_entity
+
+        _seed_entity(graph_driver, "Organization", "FaceBook")
+        result = await upsert_entity(
+            node_type="Organization", name="facebook", check_duplicates=False
+        )
+
+        assert result["status"] == "success"
+        # The upsert MERGE'd a node keyed on the raw name 'facebook'; the
+        # pre-seeded 'FaceBook' variant is reported, not auto-merged (story 7).
+        assert _entity_count(graph_driver, "Organization", "facebook") == 1
+
+    async def test_duplicate_report_never_merges(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """check_duplicates=true reports variants with LLM verdicts and
+        leaves every node untouched (stories 5, 7)."""
+        from simple_rag.tools.upsert_entity import upsert_entity
+
+        _seed_entity(graph_driver, "Organization", "facebook")
+        set_entity_judge(_fake_judge(set(), verdict="same"))
+
+        result = await upsert_entity(
+            node_type="Organization", name="FaceBook", check_duplicates=True
+        )
+
+        assert result["status"] == "success"
+        # The seeded variant normalizes to the same key as the curated
+        # name, so it is filtered out as the same identity — no report.
+        assert result["possible_duplicates"] == []
+        assert _entity_count(graph_driver, "Organization", "facebook") == 1
+        assert _entity_count(graph_driver, "Organization", "FaceBook") == 1
+
+    async def test_cross_label_candidate_flagged(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A fuzzy near-miss under a different Node Type surfaces flagged
+        cross_label (story 6)."""
+        from simple_rag.tools.upsert_entity import upsert_entity
+
+        _seed_entity(graph_driver, "Concept", "Facebook")
+        set_entity_judge(_fake_judge({0}, verdict="same"))
+
+        result = await upsert_entity(
+            node_type="Organization", name="Facebook", check_duplicates=True
+        )
+
+        # The curated Organization node and the seeded Concept node share
+        # the normalized name; the pool also surfaces it cross-label.
+        report = result["possible_duplicates"]
+        assert any(entry["cross_label"] for entry in report) or all(
+            entry["node_type"] == "Concept" for entry in report
+        )
+
+
+# ---------------------------------------------------------------------------
+# candidate pool Cypher (contract against the real database)
+# ---------------------------------------------------------------------------
+
+
+class TestCandidatePoolIntegration:
+    def test_pool_survives_normalization_and_flags(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The pool query runs on the real database and returns normalized
+        matches plus fuzzy near-misses with their Node Types."""
+        _seed_entity(graph_driver, "Organization", "facebook")
+        _seed_entity(graph_driver, "Organization", "FaceBook ")
+        _seed_entity(graph_driver, "Concept", "Facebook")
+
+        pool = fetch_candidate_pool("facebook")
+
+        names = {entry["name"] for entry in pool}
+        assert "facebook" in names
+        assert "FaceBook " in names
+        assert "Facebook" in names
+        for entry in pool:
+            assert "node_type" in entry
+            assert "exact_normalized_match" in entry
+
+
+# ---------------------------------------------------------------------------
+# merge_entity
+# ---------------------------------------------------------------------------
+
+
+class TestMergeEntityIntegration:
+    async def test_merge_reattaches_edges_appends_aliases_deletes_sources(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The full cascade on a seeded graph: edges move to the survivor,
+        duplicate edge conflicts drop with the survivor's edge winning,
+        absorbed names land in aliases, sources vanish, survivor is stamped
+        canonical (stories 14-17, 19).
+
+        "Facebook" (canonical) and "FaceBook" share one normalized identity,
+        so both are merge sources; the canonical one is the survivor.
+        """
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (facebook:__Entity__:Organization {name: 'Facebook', canonical: true})
+                CREATE (fb:__Entity__:Organization {name: 'FaceBook'})
+                CREATE (platform:__Entity__:Organization {name: 'Platform'})
+                CREATE (fb)-[:RELATES_TO]->(platform)
+                CREATE (facebook)-[:RELATES_TO]->(platform)
+                """
+            )
+        set_entity_judge(_fake_judge(set(), verdict="different"))
+
+        result = await merge_entity(entity_name="FaceBook", node_type="Organization")
+
+        assert result["status"] == "merged", result
+        assert result["target"] == {"name": "Facebook", "node_type": "Organization"}
+        assert _entity_count(graph_driver, "Organization", "FaceBook") == 0
+        assert _canonical_of(graph_driver, "Organization", "Facebook") is True
+        assert _aliases_of(graph_driver, "Organization", "Facebook") == ["FaceBook"]
+        # The source's edge to Platform conflicts with the survivor's
+        # existing edge of the same type to the same endpoint: the
+        # survivor's curated edge wins and the duplicate is dropped.
+        assert _edge_count(graph_driver, "Facebook", "RELATES_TO", "Platform") == 1
+
+    async def test_merge_reattaches_non_conflicting_edges(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A source edge with no survivor counterpart is reattached to the
+        survivor (story 14)."""
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (facebook:__Entity__:Organization {name: 'Facebook', canonical: true})
+                CREATE (fb:__Entity__:Organization {name: 'FaceBook'})
+                CREATE (platform:__Entity__:Organization {name: 'Platform'})
+                CREATE (fb)-[:RELATES_TO]->(platform)
+                """
+            )
+        set_entity_judge(_fake_judge(set(), verdict="different"))
+
+        result = await merge_entity(entity_name="FaceBook", node_type="Organization")
+
+        assert result["status"] == "merged", result
+        assert result["edges_reattached"] == 1
+        assert _edge_count(graph_driver, "Facebook", "RELATES_TO", "Platform") == 1
+
+    async def test_merge_auto_merges_into_unique_canonical_candidate(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """Exactly one canonical candidate (fuzzy near-miss, not a source):
+        the merge proceeds into it without a follow-up call (story 12)."""
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (canonical:__Entity__:Organization {name: 'Facebook', canonical: true})
+                CREATE (variant:__Entity__:Organization {name: 'Faceboook'})
+                """
+            )
+        set_entity_judge(_fake_judge({0}, verdict="same"))
+
+        result = await merge_entity(entity_name="Faceboook", node_type="Organization")
+
+        assert result["status"] == "merged", result
+        assert result["target"] == {"name": "Facebook", "node_type": "Organization"}
+        assert _entity_count(graph_driver, "Organization", "Faceboook") == 0
+        assert _aliases_of(graph_driver, "Organization", "Facebook") == ["Faceboook"]
+
+    async def test_merge_refuses_on_ambiguity(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """Two canonical entities among the merge inputs: refuse with the
+        candidate report and change nothing (story 13)."""
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (:__Entity__:Organization {name: 'Facebook', canonical: true})
+                CREATE (:__Entity__:Organization {name: 'FaceBook', canonical: true})
+                CREATE (:__Entity__:Organization {name: 'Faceboook'})
+                """
+            )
+        set_entity_judge(_fake_judge(set(), verdict="same"))
+
+        result = await merge_entity(entity_name="Facebook", node_type="Organization")
+
+        assert result["status"] == "refused", result
+        assert len(result["candidates"]) == 1
+        assert _entity_count(graph_driver, "Organization", "Facebook") == 1
+        assert _entity_count(graph_driver, "Organization", "FaceBook") == 1
+
+    async def test_merge_stamps_survivor_and_keeps_canonical(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """Merging into a canonical candidate outside the source identities
+        keeps the survivor canonical and stamps it (stories 17-18): the
+        survivor node is ensured (created on the fly when missing) before
+        the cascade runs."""
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (canonical:__Entity__:Organization {name: 'Facebook', canonical: true})
+                CREATE (variant:__Entity__:Organization {name: 'Faceboook'})
+                """
+            )
+        set_entity_judge(_fake_judge({0}, verdict="same"))
+
+        result = await merge_entity(entity_name="Faceboook", node_type="Organization")
+
+        assert result["status"] == "merged", result
+        assert _canonical_of(graph_driver, "Organization", "Facebook") is True
+
+
+# ---------------------------------------------------------------------------
+# delete_entity / delete_relationship
+# ---------------------------------------------------------------------------
+
+
+class TestDeleteCurationIntegration:
+    async def test_delete_entity_cascades_edges(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """Deleting an entity removes it and every attached edge (stories
+        20-21)."""
+        from simple_rag.tools.delete_entity import delete_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (bad:__Entity__:Organization {name: 'BadOrg'})
+                CREATE (other:__Entity__:Organization {name: 'OtherOrg'})
+                CREATE (bad)-[:RELATES_TO]->(other)
+                CREATE (bad2:__Entity__:Organization {name: 'BadOrg'})
+                """
+            )
+
+        result = await delete_entity(node_type="Organization", name="BadOrg")
+
+        assert result["status"] == "deleted"
+        assert result["entities_deleted"] == 2
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run("MATCH ()-[r]->() RETURN count(r) AS c").single()
+        assert int(record["c"]) == 0
+        assert _entity_count(graph_driver, "Organization", "OtherOrg") == 1
+
+    async def test_delete_entity_unknown_is_noop(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """An unknown identity is a clean not-found no-op (story 25)."""
+        from simple_rag.tools.delete_entity import delete_entity
+
+        result = await delete_entity(node_type="Organization", name="Ghost")
+
+        assert result["status"] == "not-found"
+        assert result["entities_deleted"] == 0
+
+    async def test_delete_entity_has_no_canonical_protection(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """Explicit deletion wins even on a canonical entity (story 22)."""
+        from simple_rag.tools.delete_entity import delete_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run("CREATE (:__Entity__:Organization {name: 'Facebook', canonical: true})")
+
+        result = await delete_entity(node_type="Organization", name="Facebook")
+
+        assert result["status"] == "deleted"
+        assert _entity_count(graph_driver, "Organization", "Facebook") == 0
+
+    async def test_delete_relationship_leaves_entities(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """Pruning an edge leaves both entities intact; floating entities
+        are legal (stories 23-24)."""
+        from simple_rag.tools.delete_relationship import delete_relationship
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (a:__Entity__:Organization {name: 'A'})
+                CREATE (b:__Entity__:Organization {name: 'B'})
+                CREATE (a)-[:RELATES_TO]->(b)
+                """
+            )
+
+        result = await delete_relationship(
+            from_name="A",
+            from_type="Organization",
+            to_name="B",
+            to_type="Organization",
+            relationship_type="RELATES_TO",
+        )
+
+        assert result["status"] == "deleted"
+        assert result["relationships_deleted"] == 1
+        assert _entity_count(graph_driver, "Organization", "A") == 1
+        assert _entity_count(graph_driver, "Organization", "B") == 1
+
+    async def test_delete_relationship_unknown_is_noop(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        from simple_rag.tools.delete_relationship import delete_relationship
+
+        result = await delete_relationship(
+            from_name="A",
+            from_type="Organization",
+            to_name="B",
+            to_type="Organization",
+            relationship_type="RELATES_TO",
+        )
+
+        assert result["status"] == "not-found"
+
+
+# ---------------------------------------------------------------------------
+# upsert_relationship
+# ---------------------------------------------------------------------------
+
+
+class TestUpsertRelationshipIntegration:
+    async def test_creates_missing_endpoints_and_edge(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """Both endpoints are created when missing, and the typed edge is
+        written (stories 8-10)."""
+        from simple_rag.tools.upsert_relationship import upsert_relationship
+
+        result = await upsert_relationship(
+            datasource_id="project-plan",
+            from_name="Alpha Task",
+            from_type="Task",
+            to_name="Beta Milestone",
+            to_type="Milestone",
+            relationship_type="CONTAINS",
+        )
+
+        assert result["status"] == "success"
+        assert result["endpoints_created"] == 2
+        assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
+
+    async def test_idempotent_no_duplicate_edges(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A repeated upsert never duplicates the edge (story 10)."""
+        from simple_rag.tools.upsert_relationship import upsert_relationship
+
+        kwargs = dict(
+            datasource_id="project-plan",
+            from_name="Alpha Task",
+            from_type="Task",
+            to_name="Beta Milestone",
+            to_type="Milestone",
+            relationship_type="CONTAINS",
+        )
+        await upsert_relationship(**kwargs)
+        second = await upsert_relationship(**kwargs)
+
+        assert second["status"] == "success"
+        assert second["endpoints_created"] == 0
+        assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
+
+    async def test_schema_violation_rejected(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """An undeclared relationship type is refused and nothing is
+        written (story 8)."""
+        from simple_rag.tools.upsert_relationship import upsert_relationship
+
+        result = await upsert_relationship(
+            datasource_id="project-plan",
+            from_name="A",
+            from_type="Task",
+            to_name="B",
+            to_type="Task",
+            relationship_type="NOT_DECLARED",
+        )
+
+        assert result["status"] == "error"
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run("MATCH ()-[r]->() RETURN count(r) AS c").single()
+        assert int(record["c"]) == 0

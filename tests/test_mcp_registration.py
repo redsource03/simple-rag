@@ -12,7 +12,7 @@ import asyncio
 
 
 class TestToolsAreRegistered:
-    """create_mcp_server must expose all four tools."""
+    """create_mcp_server must expose every tool."""
 
     def _server(self):
         from simple_rag.config import AppConfig
@@ -22,13 +22,23 @@ class TestToolsAreRegistered:
         return create_mcp_server(config)
 
     def test_all_tools_registered(self) -> None:
-        """add_document, delete_document, search and list_schemas are exposed."""
+        """The full tool set — ingestion, search, and curation — is exposed."""
         server = self._server()
 
         tools = asyncio.run(server._list_tools())
         names = {tool.name for tool in tools}
 
-        assert names == {"add_document", "delete_document", "search", "list_schemas"}
+        assert names == {
+            "add_document",
+            "delete_document",
+            "search",
+            "list_schemas",
+            "upsert_entity",
+            "upsert_relationship",
+            "merge_entity",
+            "delete_entity",
+            "delete_relationship",
+        }
 
     def test_add_document_description_documents_document_id(self) -> None:
         """The tool description exposed to MCP clients documents the
@@ -52,5 +62,5 @@ class TestToolsAreRegistered:
         first = self._server()
         second = self._server()
 
-        assert len(asyncio.run(second._list_tools())) == 4
-        assert len(asyncio.run(first._list_tools())) == 4
+        assert len(asyncio.run(second._list_tools())) == 9
+        assert len(asyncio.run(first._list_tools())) == 9
