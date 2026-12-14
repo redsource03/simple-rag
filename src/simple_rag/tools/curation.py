@@ -313,20 +313,19 @@ async def run_duplicate_judgment(
     candidates: list[dict[str, Any]],
     curated_name: str,
     node_type: str,
-    judge: Optional[EntityJudge] = None,
 ) -> list[dict[str, Any]]:
     """Run the judgment seam over the candidate pool and shape the report.
 
-    ``judge`` overrides the injected seam for this call; when neither is
-    set, the production LLM judge runs. Exactly one judgment call per
-    invocation, never per candidate. The report carries one entry per
+    The judgment comes from the injected seam (``set_entity_judge``); when
+    none is set, the production LLM judge runs. Exactly one judgment call
+    per invocation, never per candidate. The report carries one entry per
     candidate: name, node type, cross-label flag, exact-normalized-match
     flag, canonical flag, the LLM's same/different/unsure verdict, and a
     one-line reason. The judge never writes to the graph.
     """
     if not candidates:
         return []
-    seam = judge if judge is not None else get_entity_judge()
+    seam = get_entity_judge()
     if seam is None:
         raw = await _default_judge(candidates, curated_name)
     else:

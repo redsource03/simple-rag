@@ -7,10 +7,11 @@ of the seed_write_shape fixture. The LLM judgment seam is substituted with
 a deterministic fake (the spec's injected-judge seam), so model behavior
 stays out of the tests while every Cypher statement runs for real.
 
-Covers: upsert creates/updates/stamps canonical; merge reattaches edges,
-appends aliases, deletes sources, auto-merges into a uniquely canonical
-target, refuses on ambiguity; delete cascades; delete_relationship leaves
-entities; idempotent no-ops for missing targets; upsert_relationship
+Covers: upsert creates/updates/stamps canonical (including the description
+on the create path); merge reattaches edges, appends aliases, deletes
+sources, auto-merges into a uniquely canonical target, refuses on ambiguity;
+delete cascades; delete_relationship leaves entities and resolves variant
+spellings; idempotent no-ops for missing targets; upsert_relationship
 schema validation and endpoint creation; the candidate-pool query.
 """
 
@@ -114,6 +115,29 @@ class TestUpsertEntityIntegration:
         assert result["canonical"] is True
         assert _entity_count(graph_driver, "Organization", "Facebook") == 1
         assert _canonical_of(graph_driver, "Organization", "Facebook") is True
+
+    async def test_upsert_create_path_stores_description(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A description supplied on first create is stored, not dropped
+        (stories 1-4): the create path and the update path both carry it."""
+        from simple_rag.tools.upsert_entity import upsert_entity
+
+        result = await upsert_entity(
+            node_type="Organization",
+            name="Probe Org",
+            description="created with a description",
+            check_duplicates=False,
+        )
+
+        assert result["status"] == "success"
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run(
+                "MATCH (e:__Entity__:Organization {name: 'Probe Org'}) "
+                "RETURN e.description AS description"
+            ).single()
+        assert record is not None
+        assert record["description"] == "created with a description"
 
     async def test_upsert_updates_description_not_name(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
@@ -584,6 +608,65 @@ class TestDeleteCurationIntegration:
         )
 
         assert result["status"] == "not-found"
+
+    async def test_delete_relationship_resolves_variant_spellings(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """Endpoints match on the normalized identity, not the raw name
+        (story 25): an edge seeded under one spelling is pruned through
+        variant spellings, exactly like every other curation tool."""
+        from simple_rag.tools.delete_relationship import delete_relationship
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (a:__Entity__:Organization {name: 'FaceBook'})
+                CREATE (b:__Entity__:Organization {name: 'Meta'})
+                CREATE (a)-[:RELATES_TO]->(b)
+                """
+            )
+
+        result = await delete_relationship(
+            from_name="facebook",
+            from_type="Organization",
+            to_name="meta",
+            to_type="Organization",
+            relationship_type="RELATES_TO",
+        )
+
+        assert result["status"] == "deleted"
+        assert result["relationships_deleted"] == 1
+        assert _edge_count(graph_driver, "FaceBook", "RELATES_TO", "Meta") == 0
+        # Both endpoints survive pruning — only the edge is gone.
+        assert _entity_count(graph_driver, "Organization", "FaceBook") == 1
+        assert _entity_count(graph_driver, "Organization", "Meta") == 1
+
+    async def test_delete_relationship_resolves_punctuation_variants(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """Normalization collapses whitespace runs, so 'FACE  BOOK' and
+        'Face Book' resolve to the same identity as 'face-book'."""
+        from simple_rag.tools.delete_relationship import delete_relationship
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (a:__Entity__:Organization {name: 'face-book'})
+                CREATE (b:__Entity__:Organization {name: 'Meta'})
+                CREATE (a)-[:RELATES_TO]->(b)
+                """
+            )
+
+        result = await delete_relationship(
+            from_name="FACE  BOOK",
+            from_type="Organization",
+            to_name="META",
+            to_type="Organization",
+            relationship_type="RELATES_TO",
+        )
+
+        assert result["status"] == "deleted"
+        assert _edge_count(graph_driver, "face-book", "RELATES_TO", "Meta") == 0
 
 
 # ---------------------------------------------------------------------------

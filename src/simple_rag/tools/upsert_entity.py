@@ -40,7 +40,7 @@ WHERE e.name IS NOT NULL
 WITH collect(e) AS matches
 WITH matches, CASE WHEN size(matches) = 0 THEN null ELSE matches[0] END AS entity
 FOREACH (ignored IN CASE WHEN entity IS NULL THEN [1] ELSE [] END |
-    CREATE (:__Entity__:{node_type} {{name: $name, canonical: true}}))
+    CREATE (:__Entity__:{node_type} {{name: $name, canonical: true, description: $description}}))
 FOREACH (node IN matches |
     SET node.canonical = true,
         node.description = CASE WHEN $description IS NULL THEN node.description

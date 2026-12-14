@@ -13,14 +13,21 @@ from fastmcp import FastMCP
 
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
-from simple_rag.tools.curation import validate_identifier
+from simple_rag.tools.curation import (
+    _cypher_normalized_name,
+    normalize_name,
+    validate_identifier,
+)
 
 logger = logging.getLogger(__name__)
 
 _mcp_server: Optional[FastMCP] = None
 
 _DELETE_RELATIONSHIP_QUERY_TEMPLATE = """
-MATCH (:__Entity__:{from_type} {{name: $from_name}})-[r:{rel_type}]->(:__Entity__:{to_type} {{name: $to_name}})
+MATCH (from:__Entity__:{from_type})-[r:{rel_type}]->(to:__Entity__:{to_type})
+WHERE from.name IS NOT NULL AND to.name IS NOT NULL
+  AND {normalize_from} = $from_normalized_name
+  AND {normalize_to} = $to_normalized_name
 DELETE r
 RETURN count(r) AS relationships_deleted
 """
@@ -45,11 +52,20 @@ def set_mcp_server(server: FastMCP) -> None:
 
 
 def _delete_relationship_query(from_type: str, rel_type: str, to_type: str) -> str:
-    """The single-edge delete query, interpolated from validated identifiers."""
+    """The single-edge delete query, interpolated from validated identifiers.
+
+    Both endpoint names are matched through the same normalization expression
+    as the other curation tools, so an edge seeded as 'FaceBook'→'Meta' is
+    found from any variant spelling ('facebook'→'meta').
+    """
     for token, kind in ((from_type, "from_type"), (rel_type, "rel_type"), (to_type, "to_type")):
         validate_identifier(token, kind)
     return _DELETE_RELATIONSHIP_QUERY_TEMPLATE.format(
-        from_type=from_type, rel_type=rel_type, to_type=to_type
+        from_type=from_type,
+        rel_type=rel_type,
+        to_type=to_type,
+        normalize_from=_cypher_normalized_name("from.name"),
+        normalize_to=_cypher_normalized_name("to.name"),
     )
 
 
@@ -63,15 +79,18 @@ async def delete_relationship(
     """Delete one typed edge between two entities; the entities remain.
 
     Targets a single edge: the relationship of the given type from the
-    ``from`` entity to the ``to`` entity. Both endpoint entities stay in
-    the graph — floating entities (zero typed edges) are legal state, so
-    pruning a wrong association never forces entity cleanup. Deleting an
-    unknown edge is a clean ``not-found`` no-op.
+    ``from`` entity to the ``to`` entity. Both endpoints are matched on the
+    **normalized** name (the curation identity model), so variant spellings
+    find the seeded edge. Both endpoint entities stay in the graph —
+    floating entities (zero typed edges) are legal state, so pruning a wrong
+    association never forces entity cleanup. Deleting an unknown edge is a
+    clean ``not-found`` no-op.
 
     Args:
-        from_name: The source entity's name.
+        from_name: The source entity's name (stored as given; normalized
+            for lookup).
         from_type: The source entity's Node Type label.
-        to_name: The target entity's name.
+        to_name: The target entity's name (normalized for lookup).
         to_type: The target entity's Node Type label.
         relationship_type: The edge's relationship type.
 
@@ -110,7 +129,11 @@ async def delete_relationship(
 
         driver = _get_driver()
         with driver.session(database=Neo4jConfig.from_env().database) as session:
-            record = session.run(query, from_name=from_name, to_name=to_name).single()
+            record = session.run(
+                query,
+                from_normalized_name=normalize_name(from_name),
+                to_normalized_name=normalize_name(to_name),
+            ).single()
 
         relationships_deleted = int(record["relationships_deleted"]) if record else 0
         if relationships_deleted == 0:
