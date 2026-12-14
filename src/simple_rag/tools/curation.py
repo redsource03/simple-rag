@@ -49,11 +49,6 @@ logger = logging.getLogger(__name__)
 
 ENTITY_MARKER_LABEL = "__Entity__"
 
-# Server-enforced timeout (seconds) for the curation writes' transactions,
-# reusing delete_document's knob: a wedged database must not pin pooled
-# connections behind an unbounded curation transaction. Malformed or
-# non-positive values fall back to the default with a warning (same
-# tolerance as SIMPLE_RAG_DELETE_TX_TIMEOUT).
 _DEFAULT_WRITE_TX_TIMEOUT = 300.0
 
 
@@ -82,20 +77,10 @@ def write_transaction_timeout() -> float:
     return value
 
 
-# Strict Cypher identifier pattern for labels/relationship types
-# interpolated into Cypher (same rule the query generator enforces).
 _IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
 
-# The ingestion scaffold: nodes and edges the lexical graph writes for every
-# document. Curation reattaches typed entity-to-entity edges only — scaffold
-# wiring dies with a deleted source node (its FROM_CHUNK provenance must not
-# be reattached to a survivor it was never extracted from).
 SCAFFOLD_RELATIONSHIP_TYPES = ("FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK")
 
-# The judgment seam: a callable receiving {"candidates": [...],
-# "curated_name": str} and returning {"judgments": [...], "judge_status":
-# "ok"|"error"}. Injected for tests (set_entity_judge); production defaults
-# to the factory-configured LLM.
 EntityJudge = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 _judge: Optional[EntityJudge] = None
@@ -118,11 +103,6 @@ def set_entity_judge(judge: Optional[EntityJudge]) -> None:
 def get_entity_judge() -> Optional[EntityJudge]:
     """The currently injected judgment seam, or None for the LLM default."""
     return _judge
-
-
-# ---------------------------------------------------------------------------
-# Identity normalization
-# ---------------------------------------------------------------------------
 
 
 def normalize_name(name: str) -> str:
@@ -201,16 +181,6 @@ def validate_schema_vocabulary(datasource_id: str, node_type: str, relationship_
         )
 
 
-# ---------------------------------------------------------------------------
-# Candidate pool
-# ---------------------------------------------------------------------------
-
-# Deterministic duplicate-candidate pool for a normalized name: entities
-# whose normalized name matches exactly (same-normalized variants), plus
-# entities within edit distance 3 (fuzzy near-misses). Cross-label hits are
-# flagged by the caller, which knows the curated Node Type. The query leans
-# on apoc.text.levenshteinDistance (the test container and docker-compose
-# both ship APOC).
 _CANDIDATE_POOL_QUERY = f"""
 MATCH (e:__Entity__)
 WHERE e.name IS NOT NULL
@@ -262,11 +232,6 @@ def fetch_candidate_pool(normalized_name: str) -> list[dict[str, Any]]:
         }
         for row in rows
     ]
-
-
-# ---------------------------------------------------------------------------
-# LLM judgment seam
-# ---------------------------------------------------------------------------
 
 
 async def _default_judge(candidates: list[dict[str, Any]], curated_name: str) -> dict[str, Any]:
@@ -369,11 +334,6 @@ async def run_duplicate_judgment(
     return _shape_judgments(candidates, raw, node_type)
 
 
-# ---------------------------------------------------------------------------
-# Identity lookup
-# ---------------------------------------------------------------------------
-
-
 def find_entities_by_identity(node_type: str, normalized_name: str) -> list[dict[str, Any]]:
     """Every Entity node whose (Node Type label, normalized name) matches.
 
@@ -386,8 +346,6 @@ def find_entities_by_identity(node_type: str, normalized_name: str) -> list[dict
       AND {_cypher_normalized_name("e.name")} = $normalized_name
     RETURN elementId(e) AS element_id, e.name AS name, e.canonical AS canonical
     """
-    # node_type is interpolated into the label slot — validate before use
-    # (every other curation query path does; merge_entity keys lookups on it).
     validate_identifier(node_type, "node_type")
     driver = _get_driver()
     with driver.session(database=Neo4jConfig.from_env().database) as session:

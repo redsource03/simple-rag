@@ -61,12 +61,6 @@ RETURN c.index AS chunk_index,
 ORDER BY chunk_index
 """
 
-# The just-ingested document's graph delta: its Entity nodes and the typed
-# entity-to-entity edges among them. Element IDs are informational handles
-# for MCP clients — no tool accepts them; every curation tool stays keyed
-# by (Node Type, name). Scaffold relationship types (FROM_DOCUMENT,
-# FROM_CHUNK, NEXT_CHUNK) are excluded: the response carries the
-# curation-relevant delta only.
 _DELTA_QUERY = """
 MATCH (d:Document {document_id: $document_id})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:FROM_CHUNK]-(e:__Entity__)
 WITH collect(DISTINCT e) AS entities

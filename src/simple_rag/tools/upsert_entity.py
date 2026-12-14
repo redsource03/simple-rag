@@ -135,10 +135,6 @@ async def upsert_entity(
     try:
         normalized = normalize_name(name)
         if not normalized:
-            # Every curation lookup keys on the normalized name; an empty one
-            # (blank or punctuation-only input) would match every node whose
-            # stored name normalizes to '' — refuse instead of writing or
-            # deleting graph-wide.
             raise ValueError(
                 f"Entity name {name!r} has no usable characters after "
                 "normalization (letters/digits required)."
@@ -156,13 +152,6 @@ async def upsert_entity(
 
         possible_duplicates: list[dict[str, Any]] = []
         if check_duplicates:
-            # The report carries the spec's pool as-is: same-normalized
-            # matches plus fuzzy near-misses. Same-label identity matches
-            # (nodes the upsert just folded into this canonical entity) are
-            # kept and flagged exact_normalized_match, so a surviving
-            # duplicate under the curated Node Type stays visible for
-            # curation (story 5); only cross-label candidates add the
-            # cross_label flag.
             possible_duplicates = await run_duplicate_judgment(
                 fetch_candidate_pool(normalized), curated_name=name, node_type=node_type
             )

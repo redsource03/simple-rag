@@ -92,11 +92,6 @@ def _seed_entity(graph_driver: Any, node_type: str, name: str, **props: Any) -> 
         )
 
 
-# ---------------------------------------------------------------------------
-# upsert_entity
-# ---------------------------------------------------------------------------
-
-
 class TestUpsertEntityIntegration:
     async def test_upsert_creates_canonical_entity(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
@@ -158,8 +153,6 @@ class TestUpsertEntityIntegration:
                 "MATCH (e:__Entity__:Organization) WHERE e.name IN ['Facebook', 'facebook'] "
                 "RETURN e.name AS name, e.description AS description"
             ).data()
-        # One identity, one node: the variant spelling resolved to the
-        # existing canonical node, which now carries the refined description.
         assert len(record) == 1
         assert record[0]["name"] == "Facebook"
         assert record[0]["description"] == "refined"
@@ -177,9 +170,6 @@ class TestUpsertEntityIntegration:
         )
 
         assert result["status"] == "success"
-        # The normalized lookup matched the pre-seeded 'FaceBook' variant,
-        # so the upsert updated it instead of creating a second node; the
-        # variant is never auto-merged away (story 7).
         assert _entity_count(graph_driver, "Organization", "FaceBook") == 1
         assert _entity_count(graph_driver, "Organization", "facebook") == 0
         assert _canonical_of(graph_driver, "Organization", "FaceBook") is True
@@ -201,10 +191,6 @@ class TestUpsertEntityIntegration:
         )
 
         assert result["status"] == "success"
-        # The seeded variant normalizes to the same key as the curated
-        # name: the upsert resolved it to the one canonical node (no second
-        # node), and the report still surfaces it as an identity match for
-        # the human to act on — detection never auto-merges.
         report = result["possible_duplicates"]
         assert len(report) == 1
         assert report[0]["name"] == "facebook"
@@ -227,17 +213,10 @@ class TestUpsertEntityIntegration:
             node_type="Organization", name="Facebook", check_duplicates=True
         )
 
-        # The curated Organization node and the seeded Concept node share
-        # the normalized name; the pool also surfaces it cross-label.
         report = result["possible_duplicates"]
         assert any(entry["cross_label"] for entry in report) or all(
             entry["node_type"] == "Concept" for entry in report
         )
-
-
-# ---------------------------------------------------------------------------
-# candidate pool Cypher (contract against the real database)
-# ---------------------------------------------------------------------------
 
 
 class TestCandidatePoolIntegration:
@@ -296,11 +275,6 @@ class TestCandidatePoolIntegration:
         assert _entity_count(graph_driver, "Concept", "Café") == 0
 
 
-# ---------------------------------------------------------------------------
-# merge_entity
-# ---------------------------------------------------------------------------
-
-
 class TestMergeEntityIntegration:
     async def test_merge_reattaches_edges_appends_aliases_deletes_sources(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
@@ -336,9 +310,6 @@ class TestMergeEntityIntegration:
         assert _entity_count(graph_driver, "Task", "alpha task") == 0
         assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
         assert _aliases_of(graph_driver, "Task", "Alpha Task") == ["alpha task"]
-        # The source's edge to Beta Milestone conflicts with the survivor's
-        # existing edge of the same type to the same endpoint: the
-        # survivor's curated edge wins and the duplicate is dropped.
         assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
 
     async def test_merge_reattaches_non_conflicting_edges(
@@ -443,8 +414,6 @@ class TestMergeEntityIntegration:
         assert result["status"] == "merged", result
         assert result["sources_deleted"] == 1
         assert _entity_count(graph_driver, "Concept", "Beta Milestone ") == 0
-        # The CONTAINS edge moved to the survivor even though no schema
-        # declaring Concept owns the type under Concept's label.
         assert _edge_count(graph_driver, "beta milestone", "CONTAINS", "Alpha Task") == 1
 
     async def test_merge_refuses_cross_label_canonical_candidate(
@@ -478,8 +447,6 @@ class TestMergeEntityIntegration:
         cross_label = [entry for entry in result["candidates"] if entry.get("cross_label") is True]
         assert cross_label, "the canonical Milestone candidate must be reported cross-label"
         assert cross_label[0]["canonical"] is True
-        # Nothing was written: the source is alive with its edge intact and
-        # no spurious Milestone node was created.
         assert _entity_count(graph_driver, "Task", "Alfa") == 1
         assert _edge_count(graph_driver, "Alfa", "CONTAINS", "Zeta") == 1
         assert _entity_count(graph_driver, "Milestone", "Alpha") == 1
@@ -506,11 +473,6 @@ class TestMergeEntityIntegration:
 
         assert result["status"] == "merged", result
         assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
-
-
-# ---------------------------------------------------------------------------
-# delete_entity / delete_relationship
-# ---------------------------------------------------------------------------
 
 
 class TestDeleteCurationIntegration:
@@ -637,7 +599,6 @@ class TestDeleteCurationIntegration:
         assert result["status"] == "deleted"
         assert result["relationships_deleted"] == 1
         assert _edge_count(graph_driver, "FaceBook", "RELATES_TO", "Meta") == 0
-        # Both endpoints survive pruning — only the edge is gone.
         assert _entity_count(graph_driver, "Organization", "FaceBook") == 1
         assert _entity_count(graph_driver, "Organization", "Meta") == 1
 
@@ -667,11 +628,6 @@ class TestDeleteCurationIntegration:
 
         assert result["status"] == "deleted"
         assert _edge_count(graph_driver, "face-book", "RELATES_TO", "Meta") == 0
-
-
-# ---------------------------------------------------------------------------
-# upsert_relationship
-# ---------------------------------------------------------------------------
 
 
 class TestUpsertRelationshipIntegration:

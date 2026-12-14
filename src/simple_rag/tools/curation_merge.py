@@ -23,12 +23,6 @@ from simple_rag.tools.curation import validate_identifier, write_transaction_tim
 
 logger = logging.getLogger(__name__)
 
-# The reattach phase for one direction, expanded per schema relationship
-# type by the caller (each type gets its own clause, so the conflict check
-# can name the type statically). Conflict-checked: the target's existing
-# edge of that type to the same endpoint wins and the source's duplicate is
-# dropped — the survivor's curated edges are preserved. Scaffold edges are
-# never reattached: provenance wiring dies with the source node.
 _REATTACH_OUTGOING_TEMPLATE = """
 MATCH (target:__Entity__:{target_label})
 WHERE target.name = $target_name

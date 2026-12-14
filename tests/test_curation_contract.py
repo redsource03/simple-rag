@@ -63,11 +63,6 @@ def _clear_judge():
     set_entity_judge(None)
 
 
-# ---------------------------------------------------------------------------
-# normalize_name — the identity normalization
-# ---------------------------------------------------------------------------
-
-
 class TestNormalizeName:
     def test_case_folding(self) -> None:
         assert normalize_name("FaceBook") == normalize_name("facebook") == "facebook"
@@ -89,11 +84,6 @@ class TestNormalizeName:
     def test_empty_and_punctuation_only(self) -> None:
         assert normalize_name("") == ""
         assert normalize_name("---") == ""
-
-
-# ---------------------------------------------------------------------------
-# upsert_entity
-# ---------------------------------------------------------------------------
 
 
 class TestUpsertEntity:
@@ -199,11 +189,6 @@ class TestUpsertEntity:
         assert "Neo4j down" in result["error"]
 
 
-# ---------------------------------------------------------------------------
-# upsert_relationship
-# ---------------------------------------------------------------------------
-
-
 class TestUpsertRelationship:
     def test_success_response_shape(self) -> None:
         from simple_rag.tools.upsert_relationship import upsert_relationship
@@ -286,11 +271,6 @@ class TestUpsertRelationship:
 
         assert result["status"] == "error"
         assert "no-such-schema" in result["error"]
-
-
-# ---------------------------------------------------------------------------
-# merge_entity — target resolution and refusal (injected judge)
-# ---------------------------------------------------------------------------
 
 
 def _pool_entry(name: str, node_type: str, canonical: Any = None) -> dict[str, Any]:
@@ -378,11 +358,7 @@ class TestMergeEntityRefusal:
         assert result["edges_reattached"] == 3
         assert result["aliases"] == ["FB"]
         merge.assert_called_once()
-        # The canonical survivor ("Facebook") is not one of the sources
-        # ("FB"), so the tool creates it on the fly with canonical=true.
         ensure.assert_called_once_with("Organization", "Facebook")
-        # The reattach vocabulary spans ALL loaded schemas' typed types —
-        # never filtered by whether a schema declares the survivor label.
         rel_types = merge.call_args.args[3]
         assert "CONTAINS" in rel_types
         assert "RELATES_TO" in rel_types
@@ -454,11 +430,6 @@ class TestMergeEntityRefusal:
 
         assert result["status"] == "error"
         assert "Neo4j down" in result["error"]
-
-
-# ---------------------------------------------------------------------------
-# delete_entity / delete_relationship response shapes
-# ---------------------------------------------------------------------------
 
 
 class TestDeleteEntityResponse:
@@ -538,11 +509,6 @@ class TestDeleteRelationshipResponse:
         assert result["relationships_deleted"] == 0
 
 
-# ---------------------------------------------------------------------------
-# Empty-identity guard — a destructive lookup never runs with an empty key
-# ---------------------------------------------------------------------------
-
-
 class TestEmptyIdentityGuard:
     """A blank or punctuation-only name normalizes to '' — every identity
     lookup would then match all nodes whose stored name also normalizes to
@@ -585,12 +551,6 @@ class TestEmptyIdentityGuard:
         find.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
-# Write transaction timeout — curation writes are server-timed like
-# delete_document's cascade (a wedged database must not pin connections)
-# ---------------------------------------------------------------------------
-
-
 class TestWriteTransactionTimeout:
     def test_write_queries_carry_the_server_timeout(self) -> None:
         from simple_rag.tools.delete_entity import delete_entity
@@ -607,11 +567,6 @@ class TestWriteTransactionTimeout:
             _run(delete_entity(node_type="Task", name="Alpha"))
 
         assert session.run.call_args.kwargs["timeout"] == 42.0
-
-
-# ---------------------------------------------------------------------------
-# add_document graph-delta extension
-# ---------------------------------------------------------------------------
 
 
 class TestAddDocumentGraphDelta:

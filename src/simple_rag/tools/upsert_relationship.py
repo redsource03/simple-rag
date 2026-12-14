@@ -28,8 +28,6 @@ logger = logging.getLogger(__name__)
 
 _mcp_server: Optional[FastMCP] = None
 
-# Edge creation between two resolved endpoints (the caller ensures both
-# exist first, matching on the normalized identity).
 _CREATE_EDGE_TEMPLATE = """
 MATCH (a:__Entity__:{from_type})
 WHERE {normalize_from} = $from_normalized
@@ -42,8 +40,6 @@ FOREACH (ignore IN CASE
     CREATE (a)-[:{rel_type}]->(b))
 """
 
-# Create one missing endpoint, keyed on the caller's raw name; the canonical
-# stamp is not written here — only upsert_entity and merge_entity stamp it.
 _CREATE_ENDPOINT_TEMPLATE = """
 CREATE (:__Entity__:{node_type} {{name: $name}})
 """

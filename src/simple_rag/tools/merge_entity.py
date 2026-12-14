@@ -157,11 +157,6 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
     try:
         normalized = normalize_name(entity_name)
         if not normalized:
-            # find_entities_by_identity keys on the normalized name; an empty
-            # one (blank or punctuation-only input) would match every node
-            # whose stored name normalizes to '' and fold them all into one
-            # survivor. Refuse instead — a destructive identity lookup never
-            # runs empty.
             raise ValueError(
                 f"Entity name {entity_name!r} has no usable characters after "
                 "normalization (letters/digits required)."
@@ -169,9 +164,6 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
         sources = find_entities_by_identity(node_type, normalized)
         source_names = {source["name"] for source in sources}
 
-        # The candidate pool is everything the deterministic query surfaces
-        # except the merge sources themselves — the sources are merge inputs
-        # found by identity, not candidates to judge into a target.
         candidates = [
             candidate
             for candidate in fetch_candidate_pool(normalized)
@@ -181,13 +173,6 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
             candidates, curated_name=entity_name, node_type=node_type
         )
 
-        # Target resolution counts canonical entities under the merge's
-        # Node Type only: a canonical source (the entity being merged is
-        # itself vetted) or a canonical candidate the pool surfaced under
-        # this label. Exactly one canonical entity in scope means the merge
-        # proceeds into it. Cross-label canonical candidates are reported,
-        # never auto-merged (the cascade folds one Node Type label; see the
-        # module docstring).
         canonical_sources = [source for source in sources if source["canonical"] is True]
         canonical_candidates = [
             entry
@@ -213,10 +198,6 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
                 _reattach_relationship_types(),
             )
             if result["sources_deleted"] == 0 and source_names:
-                # The cascade folded nothing: reporting "merged" here would
-                # be a false success (the sources are still alive with their
-                # edges untouched). Refuse instead and let the candidate
-                # report drive the follow-up.
                 logger.warning(
                     "merge_entity: cascade folded no sources for %s:%r; refusing "
                     "instead of reporting a false merge",

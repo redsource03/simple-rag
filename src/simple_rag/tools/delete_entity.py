@@ -105,10 +105,6 @@ async def delete_entity(node_type: str, name: str) -> dict[str, Any]:
     try:
         normalized = normalize_name(name)
         if not normalized:
-            # The delete query matches on the normalized name; an empty one
-            # (blank or punctuation-only input) would match every node whose
-            # stored name normalizes to '' and cascade-delete all of them.
-            # Refuse instead — a destructive identity lookup never runs empty.
             raise ValueError(
                 f"Entity name {name!r} has no usable characters after "
                 "normalization (letters/digits required)."
