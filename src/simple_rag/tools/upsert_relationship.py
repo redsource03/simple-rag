@@ -21,6 +21,7 @@ from simple_rag.tools.curation import (
     normalize_name,
     validate_identifier,
     validate_schema_vocabulary,
+    write_transaction_timeout,
 )
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,7 @@ async def upsert_relationship(
         driver = _get_driver()
         database = Neo4jConfig.from_env().database
         endpoints_created = 0
+        timeout = write_transaction_timeout()
         with driver.session(database=database) as session:
             for node_type, name, normalized in (
                 (from_type, from_name, params["from_normalized"]),
@@ -143,9 +145,9 @@ async def upsert_relationship(
                 validate_identifier(node_type, "node_type")
                 query = _CREATE_ENDPOINT_TEMPLATE.format(node_type=node_type)
                 if not _entity_exists(session, node_type, normalized):
-                    session.run(query, name=name)
+                    session.run(query, name=name, timeout=timeout)
                     endpoints_created += 1
-            session.run(edge_query, **params)
+            session.run(edge_query, timeout=timeout, **params)
 
         logger.info(
             "upsert_relationship: (%s:%r)-[:%s]->(%s:%r)",

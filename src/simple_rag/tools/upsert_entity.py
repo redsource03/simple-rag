@@ -27,6 +27,7 @@ from simple_rag.tools.curation import (
     normalize_name,
     run_duplicate_judgment,
     validate_identifier,
+    write_transaction_timeout,
 )
 
 logger = logging.getLogger(__name__)
@@ -133,6 +134,15 @@ async def upsert_entity(
     """
     try:
         normalized = normalize_name(name)
+        if not normalized:
+            # Every curation lookup keys on the normalized name; an empty one
+            # (blank or punctuation-only input) would match every node whose
+            # stored name normalizes to '' — refuse instead of writing or
+            # deleting graph-wide.
+            raise ValueError(
+                f"Entity name {name!r} has no usable characters after "
+                "normalization (letters/digits required)."
+            )
 
         driver = _get_driver()
         with driver.session(database=Neo4jConfig.from_env().database) as session:
@@ -141,6 +151,7 @@ async def upsert_entity(
                 name=name,
                 normalized_name=normalized,
                 description=description,
+                timeout=write_transaction_timeout(),
             )
 
         possible_duplicates: list[dict[str, Any]] = []

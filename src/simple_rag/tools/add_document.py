@@ -123,8 +123,8 @@ def _fetch_graph_delta(document_id: str) -> dict[str, list[dict[str, Any]]]:
     committed, so a query failure degrades to empty lists with a warning
     instead of failing a successful ingest.
     """
-    driver = _get_driver()
     try:
+        driver = _get_driver()
         with driver.session(database=Neo4jConfig.from_env().database) as session:
             rows = list(session.run(_DELTA_QUERY, document_id=document_id))
     except Exception:

@@ -156,6 +156,16 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
     """
     try:
         normalized = normalize_name(entity_name)
+        if not normalized:
+            # find_entities_by_identity keys on the normalized name; an empty
+            # one (blank or punctuation-only input) would match every node
+            # whose stored name normalizes to '' and fold them all into one
+            # survivor. Refuse instead — a destructive identity lookup never
+            # runs empty.
+            raise ValueError(
+                f"Entity name {entity_name!r} has no usable characters after "
+                "normalization (letters/digits required)."
+            )
         sources = find_entities_by_identity(node_type, normalized)
         source_names = {source["name"] for source in sources}
 

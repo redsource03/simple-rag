@@ -19,7 +19,7 @@ from typing import Sequence
 
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
-from simple_rag.tools.curation import validate_identifier
+from simple_rag.tools.curation import validate_identifier, write_transaction_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -100,16 +100,19 @@ def merge_nodes(
     }
     edges_reattached = 0
     sources_deleted = 0
+    timeout = write_transaction_timeout()
     with driver.session(database=Neo4jConfig.from_env().database) as session:
         for rel_type in relationship_types:
             validate_identifier(rel_type, "relationship_type")
             for template in (_REATTACH_OUTGOING_TEMPLATE, _REATTACH_INCOMING_TEMPLATE):
                 query = template.format(target_label=node_type, reltype=rel_type)
-                record = session.run(query, **base_params).single()
+                record = session.run(query, timeout=timeout, **base_params).single()
                 if record is not None:
                     edges_reattached += int(record["reattached"] or 0)
         record = session.run(
-            _FINALIZE_MERGE_QUERY.format(target_label=node_type), **base_params
+            _FINALIZE_MERGE_QUERY.format(target_label=node_type),
+            timeout=timeout,
+            **base_params,
         ).single()
         if record is not None:
             sources_deleted = int(record["sources_deleted"] or 0)
@@ -128,5 +131,6 @@ def ensure_canonical_entity(node_type: str, name: str) -> None:
     SET e.canonical = true
     """
     driver = _get_driver()
+    timeout = write_transaction_timeout()
     with driver.session(database=Neo4jConfig.from_env().database) as session:
-        session.run(query, name=name)
+        session.run(query, name=name, timeout=timeout)

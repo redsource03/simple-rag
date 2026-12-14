@@ -15,7 +15,12 @@ from fastmcp import FastMCP
 
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
-from simple_rag.tools.curation import _cypher_normalized_name, normalize_name, validate_identifier
+from simple_rag.tools.curation import (
+    _cypher_normalized_name,
+    normalize_name,
+    validate_identifier,
+    write_transaction_timeout,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -99,11 +104,24 @@ async def delete_entity(node_type: str, name: str) -> dict[str, Any]:
     """
     try:
         normalized = normalize_name(name)
+        if not normalized:
+            # The delete query matches on the normalized name; an empty one
+            # (blank or punctuation-only input) would match every node whose
+            # stored name normalizes to '' and cascade-delete all of them.
+            # Refuse instead — a destructive identity lookup never runs empty.
+            raise ValueError(
+                f"Entity name {name!r} has no usable characters after "
+                "normalization (letters/digits required)."
+            )
         query = _delete_entity_query(node_type)
 
         driver = _get_driver()
         with driver.session(database=Neo4jConfig.from_env().database) as session:
-            record = session.run(query, normalized_name=normalized).single()
+            record = session.run(
+                query,
+                normalized_name=normalized,
+                timeout=write_transaction_timeout(),
+            ).single()
 
         entities_deleted = int(record["entities_deleted"]) if record else 0
         if entities_deleted == 0:

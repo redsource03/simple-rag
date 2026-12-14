@@ -539,6 +539,77 @@ class TestDeleteRelationshipResponse:
 
 
 # ---------------------------------------------------------------------------
+# Empty-identity guard — a destructive lookup never runs with an empty key
+# ---------------------------------------------------------------------------
+
+
+class TestEmptyIdentityGuard:
+    """A blank or punctuation-only name normalizes to '' — every identity
+    lookup would then match all nodes whose stored name also normalizes to
+    ''. The write/delete paths must refuse instead of acting graph-wide."""
+
+    def test_upsert_entity_rejects_empty_identity(self) -> None:
+        from simple_rag.tools.upsert_entity import upsert_entity
+
+        driver = _mock_driver()
+        with patch("simple_rag.tools.upsert_entity._get_driver", return_value=driver):
+            result = _run(upsert_entity(node_type="Task", name="---", check_duplicates=False))
+
+        assert result["status"] == "error"
+        assert "normalization" in result["error"]
+        driver.session.assert_not_called()
+
+    def test_delete_entity_rejects_empty_identity(self) -> None:
+        from simple_rag.tools.delete_entity import delete_entity
+
+        driver = _mock_driver()
+        with patch("simple_rag.tools.delete_entity._get_driver", return_value=driver):
+            result = _run(delete_entity(node_type="Task", name="  "))
+
+        assert result["status"] == "error"
+        assert "normalization" in result["error"]
+        driver.session.assert_not_called()
+
+    def test_merge_entity_rejects_empty_identity(self) -> None:
+        from simple_rag.tools.merge_entity import merge_entity
+
+        driver = _mock_driver()
+        with (
+            patch("simple_rag.tools.merge_entity._get_driver", return_value=driver),
+            patch("simple_rag.tools.merge_entity.find_entities_by_identity") as find,
+        ):
+            result = _run(merge_entity(entity_name="!!!", node_type="Task"))
+
+        assert result["status"] == "error"
+        assert "normalization" in result["error"]
+        find.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Write transaction timeout — curation writes are server-timed like
+# delete_document's cascade (a wedged database must not pin connections)
+# ---------------------------------------------------------------------------
+
+
+class TestWriteTransactionTimeout:
+    def test_write_queries_carry_the_server_timeout(self) -> None:
+        from simple_rag.tools.delete_entity import delete_entity
+
+        driver = _mock_driver()
+        session = driver.session.return_value.__enter__.return_value
+        with (
+            patch(
+                "simple_rag.tools.delete_entity.write_transaction_timeout",
+                return_value=42.0,
+            ),
+            patch("simple_rag.tools.delete_entity._get_driver", return_value=driver),
+        ):
+            _run(delete_entity(node_type="Task", name="Alpha"))
+
+        assert session.run.call_args.kwargs["timeout"] == 42.0
+
+
+# ---------------------------------------------------------------------------
 # add_document graph-delta extension
 # ---------------------------------------------------------------------------
 

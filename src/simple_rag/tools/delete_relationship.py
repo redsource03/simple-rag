@@ -17,6 +17,7 @@ from simple_rag.tools.curation import (
     _cypher_normalized_name,
     normalize_name,
     validate_identifier,
+    write_transaction_timeout,
 )
 
 logger = logging.getLogger(__name__)
@@ -133,6 +134,7 @@ async def delete_relationship(
                 query,
                 from_normalized_name=normalize_name(from_name),
                 to_normalized_name=normalize_name(to_name),
+                timeout=write_transaction_timeout(),
             ).single()
 
         relationships_deleted = int(record["relationships_deleted"]) if record else 0

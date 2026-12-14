@@ -36,6 +36,7 @@ Pipeline-created entities stay unflagged (canonical is null).
 
 import json
 import logging
+import os
 import re
 from typing import Any, Awaitable, Callable, Optional
 
@@ -47,6 +48,39 @@ from simple_rag.schema_loader import load_schema
 logger = logging.getLogger(__name__)
 
 ENTITY_MARKER_LABEL = "__Entity__"
+
+# Server-enforced timeout (seconds) for the curation writes' transactions,
+# reusing delete_document's knob: a wedged database must not pin pooled
+# connections behind an unbounded curation transaction. Malformed or
+# non-positive values fall back to the default with a warning (same
+# tolerance as SIMPLE_RAG_DELETE_TX_TIMEOUT).
+_DEFAULT_WRITE_TX_TIMEOUT = 300.0
+
+
+def write_transaction_timeout() -> float:
+    """Curation write transaction timeout in seconds (env-configurable, > 0)."""
+    raw = os.getenv("SIMPLE_RAG_DELETE_TX_TIMEOUT", "").strip()
+    if not raw:
+        return _DEFAULT_WRITE_TX_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(
+            "invalid SIMPLE_RAG_DELETE_TX_TIMEOUT=%r; using the default of %.0f seconds",
+            raw,
+            _DEFAULT_WRITE_TX_TIMEOUT,
+        )
+        return _DEFAULT_WRITE_TX_TIMEOUT
+    if value <= 0:
+        logger.warning(
+            "SIMPLE_RAG_DELETE_TX_TIMEOUT must be positive (got %r); "
+            "using the default of %.0f seconds",
+            raw,
+            _DEFAULT_WRITE_TX_TIMEOUT,
+        )
+        return _DEFAULT_WRITE_TX_TIMEOUT
+    return value
+
 
 # Strict Cypher identifier pattern for labels/relationship types
 # interpolated into Cypher (same rule the query generator enforces).
@@ -352,6 +386,9 @@ def find_entities_by_identity(node_type: str, normalized_name: str) -> list[dict
       AND {_cypher_normalized_name("e.name")} = $normalized_name
     RETURN elementId(e) AS element_id, e.name AS name, e.canonical AS canonical
     """
+    # node_type is interpolated into the label slot — validate before use
+    # (every other curation query path does; merge_entity keys lookups on it).
+    validate_identifier(node_type, "node_type")
     driver = _get_driver()
     with driver.session(database=Neo4jConfig.from_env().database) as session:
         rows = list(session.run(query, normalized_name=normalized_name))
