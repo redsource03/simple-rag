@@ -270,7 +270,7 @@ async def add_document(
             }
     """
     document_id = str(uuid.uuid4())
-    document_metadata: dict[str, Any] = {"title": title, "document_id": document_id}
+    document_metadata: dict[str, str] = {"title": title, "document_id": document_id}
     if tags:
         # The library's DocumentInfo.metadata is Dict[str, str] (verified
         # against 1.24.0; the contract tests pin it), so tags ride the

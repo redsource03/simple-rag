@@ -68,7 +68,8 @@ def _docker_available() -> bool:
     """Return True when a Docker daemon is reachable.
 
     Best-effort check performed once; any failure (no docker binary, no
-    daemon, permission error) means integration tests skip.
+    daemon, permission error) marks the suite unavailable and integration
+    tests fail with the reason.
     """
     try:
         import docker
