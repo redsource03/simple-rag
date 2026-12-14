@@ -77,8 +77,14 @@ class TestNormalizeName:
         assert normalize_name("face...book") == "face book"
         assert normalize_name("face\t\nbook") == "face book"
 
-    def test_accents_stripped(self) -> None:
-        assert normalize_name("Café") == "cafe"
+    def test_accents_preserved(self) -> None:
+        """Accents survive normalization: the lookup key keeps the accent,
+        so 'Café' and 'café' share one identity while 'cafe' stays distinct.
+        The Cypher side implements the same function (pinned by the
+        integration-suite equivalence contract test)."""
+        assert normalize_name("Café") == "café"
+        assert normalize_name("Café") == normalize_name("CAFÉ")
+        assert normalize_name("Café") != normalize_name("cafe")
 
     def test_empty_and_punctuation_only(self) -> None:
         assert normalize_name("") == ""
@@ -375,6 +381,62 @@ class TestMergeEntityRefusal:
         # The canonical survivor ("Facebook") is not one of the sources
         # ("FB"), so the tool creates it on the fly with canonical=true.
         ensure.assert_called_once_with("Organization", "Facebook")
+        # The reattach vocabulary spans ALL loaded schemas' typed types —
+        # never filtered by whether a schema declares the survivor label.
+        rel_types = merge.call_args.args[3]
+        assert "CONTAINS" in rel_types
+        assert "RELATES_TO" in rel_types
+        assert "FROM_CHUNK" not in rel_types
+
+    def test_cross_label_canonical_candidate_is_not_an_auto_target(self) -> None:
+        """A canonical candidate under a different Node Type never becomes
+        the automatic target: the tool refuses (with the candidate reported
+        cross-label) instead of silently merging by raw name and spawning a
+        same-named node of the wrong type (review finding, stories 12-14)."""
+        from simple_rag.tools import merge_entity as module
+
+        set_entity_judge(_fake_judge({0: "same"}))
+        driver = _mock_driver()
+        sources = [{"element_id": "4:s:1", "name": "Alfa", "canonical": None}]
+        pool = [_pool_entry("Alpha", "Milestone", canonical=True)]
+        with (
+            patch("simple_rag.tools.merge_entity._get_driver", return_value=driver),
+            patch("simple_rag.tools.merge_entity.find_entities_by_identity", return_value=sources),
+            patch("simple_rag.tools.merge_entity.fetch_candidate_pool", return_value=pool),
+            patch("simple_rag.tools.merge_entity.ensure_canonical_entity") as ensure,
+            patch("simple_rag.tools.merge_entity.merge_nodes") as merge,
+        ):
+            result = _run(module.merge_entity(entity_name="Alfa", node_type="Task"))
+
+        assert result["status"] == "refused"
+        assert result["candidates"][0]["cross_label"] is True
+        assert result["candidates"][0]["canonical"] is True
+        ensure.assert_not_called()
+        merge.assert_not_called()
+
+    def test_zero_sources_folded_refuses_not_false_merge(self) -> None:
+        """A cascade that folds no sources while sources exist must never
+        report 'merged' — the false-success path from the review."""
+        from simple_rag.tools import merge_entity as module
+
+        set_entity_judge(_fake_judge({0: "same"}))
+        driver = _mock_driver()
+        sources = [{"element_id": "4:s:1", "name": "Alfa", "canonical": None}]
+        pool = [_pool_entry("Alpha", "Task", canonical=True)]
+        with (
+            patch("simple_rag.tools.merge_entity._get_driver", return_value=driver),
+            patch("simple_rag.tools.merge_entity.find_entities_by_identity", return_value=sources),
+            patch("simple_rag.tools.merge_entity.fetch_candidate_pool", return_value=pool),
+            patch("simple_rag.tools.merge_entity.ensure_canonical_entity"),
+            patch(
+                "simple_rag.tools.merge_entity.merge_nodes",
+                return_value={"sources_deleted": 0, "edges_reattached": 0},
+            ),
+        ):
+            result = _run(module.merge_entity(entity_name="Alfa", node_type="Task"))
+
+        assert result["status"] == "refused"
+        assert "sources" in result["candidates"][0] or result["candidates"]
 
     def test_driver_failure_returns_error(self) -> None:
         from simple_rag.tools.merge_entity import merge_entity

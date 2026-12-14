@@ -6,7 +6,11 @@ pool, and has the LLM judge each candidate. Target resolution is
 conservative: exactly one ``canonical=true`` candidate means the merge
 proceeds automatically into it; zero or two-or-more canonical candidates
 means the tool REFUSES and returns the candidate report (with judgments)
-for an explicit follow-up decision.
+for an explicit follow-up decision. A canonical candidate under a
+different Node Type is never an automatic target — the merge cascade keys
+on one Node Type label, so merging across labels would silently create a
+same-named node of the wrong type; cross-label canonical candidates are
+reported for an explicit human decision instead.
 
 The merge reattaches every typed relationship of the source nodes to the
 survivor (duplicate edge-type conflicts dropped, the survivor's existing
@@ -24,13 +28,13 @@ from fastmcp import FastMCP
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.tools.curation import (
-    ensure_canonical_entity,
+    SCAFFOLD_RELATIONSHIP_TYPES,
     fetch_candidate_pool,
     find_entities_by_identity,
-    merge_nodes,
     normalize_name,
     run_duplicate_judgment,
 )
+from simple_rag.tools.curation_merge import ensure_canonical_entity, merge_nodes
 
 logger = logging.getLogger(__name__)
 
@@ -52,25 +56,36 @@ def set_mcp_server(server: FastMCP) -> None:
     """
     global _mcp_server
     _mcp_server = server
-    server.tool()(merge_entity)
+    server.tool(
+        annotations={
+            "destructiveHint": True,
+            "idempotentHint": True,
+        }
+    )(merge_entity)
 
 
-def _schema_relationship_types(node_type: str) -> list[str]:
+def _reattach_relationship_types() -> list[str]:
     """The typed relationship types the merge reattach scan considers.
 
-    Bounded by the loaded Schemas' declared vocabulary, so scaffold edges
-    (FROM_DOCUMENT, FROM_CHUNK, NEXT_CHUNK) are never reattached — they die
-    with the source node. Every schema that declares *node_type* contributes
-    its relationship types (deduplicated, first-seen order).
+    The union of the typed vocabulary across ALL loaded Schemas, scaffold
+    types excluded: ``upsert_relationship`` validates tokens per
+    ``datasource_id``, not per endpoint type, so a source entity may carry
+    an edge whose type belongs to a Schema that never declares the
+    survivor's Node Type (e.g. a default-schema ``Concept`` carrying a
+    project-plan ``CONTAINS`` edge). Bounding the scan by the survivor's
+    label would silently drop exactly those edges when the source is
+    DETACH DELETEd; scanning the full union makes the drop impossible by
+    construction.
     """
     from simple_rag.schema_loader import list_schemas
 
     relationship_types: list[str] = []
     for schema in list_schemas():
-        if node_type in schema["node_types"]:
-            for rel_type in schema["relationship_types"]:
-                if rel_type not in relationship_types:
-                    relationship_types.append(rel_type)
+        for rel_type in schema["relationship_types"]:
+            if rel_type in SCAFFOLD_RELATIONSHIP_TYPES:
+                continue
+            if rel_type not in relationship_types:
+                relationship_types.append(rel_type)
     return relationship_types
 
 
@@ -84,20 +99,26 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
 
     Target resolution:
 
-    - Exactly one ``canonical=true`` candidate → merge into it
-      automatically (the target is created on the fly with ``canonical=true``
-      when the canonical node doesn't exist yet).
+    - Exactly one ``canonical=true`` candidate under the merge's Node Type
+      → merge into it automatically (the target is created on the fly with
+      ``canonical=true`` when the canonical node doesn't exist yet).
     - Zero or two-or-more canonical candidates → refuse: the response
       carries ``status="refused"`` and the candidate report (with
       judgments) so a human can decide explicitly and re-invoke. Nothing is
       written on refusal.
+    - A canonical candidate under a DIFFERENT Node Type never becomes an
+      automatic target: the cascade folds sources under one Node Type
+      label, and merging across labels would silently create a same-named
+      node of the wrong type. Such candidates are reported with
+      ``cross_label=true`` for an explicit decision instead.
 
     The merge reattaches every typed relationship of the sources to the
     survivor (duplicate edge-type conflicts dropped, the survivor's existing
     edge winning), appends the absorbed names to the survivor's ``aliases``
     list (skipping names already present), stamps the survivor
     ``canonical=true``, and deletes all source nodes. The source entities'
-    names survive only through the aliases list.
+    names survive only through the aliases list. ``status="merged"`` is
+    reported only when sources were actually folded.
 
     Args:
         entity_name: The entity's name (normalized for lookup).
@@ -150,12 +171,19 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
             candidates, curated_name=entity_name, node_type=node_type
         )
 
-        # Target resolution counts canonical entities wherever they are:
-        # a canonical source (the entity being merged is itself vetted) or
-        # a canonical candidate the judge's pool surfaced. Exactly one
-        # canonical entity anywhere means the merge proceeds into it.
+        # Target resolution counts canonical entities under the merge's
+        # Node Type only: a canonical source (the entity being merged is
+        # itself vetted) or a canonical candidate the pool surfaced under
+        # this label. Exactly one canonical entity in scope means the merge
+        # proceeds into it. Cross-label canonical candidates are reported,
+        # never auto-merged (the cascade folds one Node Type label; see the
+        # module docstring).
         canonical_sources = [source for source in sources if source["canonical"] is True]
-        canonical_candidates = [entry for entry in judgments if entry.get("canonical") is True]
+        canonical_candidates = [
+            entry
+            for entry in judgments
+            if entry.get("canonical") is True and entry["node_type"] == node_type
+        ]
         canonical_count = len(canonical_sources) + len(canonical_candidates)
 
         if canonical_count == 1:
@@ -165,15 +193,38 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
             else:
                 survivor = canonical_candidates[0]
                 survivor_name = survivor["name"]
-                survivor_type = survivor["node_type"] or node_type
+                survivor_type = survivor["node_type"]
             if survivor_name not in source_names:
                 ensure_canonical_entity(survivor_type, survivor_name)
             result = merge_nodes(
                 survivor_type,
                 survivor_name,
                 sorted(source_names),
-                _schema_relationship_types(survivor_type),
+                _reattach_relationship_types(),
             )
+            if result["sources_deleted"] == 0 and source_names:
+                # The cascade folded nothing: reporting "merged" here would
+                # be a false success (the sources are still alive with their
+                # edges untouched). Refuse instead and let the candidate
+                # report drive the follow-up.
+                logger.warning(
+                    "merge_entity: cascade folded no sources for %s:%r; refusing "
+                    "instead of reporting a false merge",
+                    node_type,
+                    entity_name,
+                )
+                return {
+                    "status": "refused",
+                    "entity_name": entity_name,
+                    "node_type": node_type,
+                    "candidates": judgments,
+                    "message": (
+                        "The merge cascade folded no source nodes (the survivor "
+                        "and sources do not share the identity in the graph); "
+                        "nothing was changed. Review the candidate report and "
+                        "re-invoke merge_entity explicitly."
+                    ),
+                }
             logger.info(
                 "merge_entity: merged %d source(s) into %s:%r (%d edges reattached)",
                 result["sources_deleted"],

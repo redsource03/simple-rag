@@ -36,11 +36,25 @@ spellings must be preserved).
 ### Entity identity is (Node Type label, normalized name)
 
 Curation operations act on every node matching a (Node Type, name) identity,
-where the name is normalized for lookup only: case-fold, trim, collapse
-internal whitespace and punctuation. The stored name is never rewritten —
-raw extracted spellings survive ingestion untouched, and the library's
+where the name is normalized for lookup only: lowercase, trim, collapse
+internal whitespace and punctuation. Accents are preserved in the lookup
+key ("Café" and "café" share one identity; "cafe" does not), and the Python
+normalizer and the Cypher lookup expression implement the same function —
+the two are contract-tested for equivalence, so a stored accented name is
+found by any of its accent/case variants. The stored name is never rewritten
+— raw extracted spellings survive ingestion untouched, and the library's
 exact-name Entity Resolution is not modified. No uniqueness constraint is
 added on name; duplicates by design can coexist until merged.
+
+### The duplicate report carries the full candidate pool
+
+`upsert_entity`'s `possible_duplicates` report is the deterministic
+candidate pool as-is: same-normalized matches plus fuzzy near-misses.
+Same-label identity matches are not filtered out — they are flagged
+`exact_normalized_match` and stay visible, so a surviving duplicate under
+the curated Node Type surfaces in the report (story 5) instead of being
+silently absorbed by the upsert. The report remains informational; nothing
+is auto-merged.
 
 ### merge_entity refuses on ambiguity
 
@@ -49,9 +63,28 @@ The merge target is resolved deterministically: exactly one
 pool means the merge proceeds automatically into it (created on the fly when
 missing). Zero or two-or-more canonical entities means the tool refuses and
 returns the candidate report with LLM judgments for an explicit human
-decision. The refusal is the conservative default: a two-line human
-follow-up beats a silently wrong graph rewiring. No LLM judgment anywhere
-triggers an automatic merge — the judge only produces reports.
+decision. A canonical candidate under a different Node Type is never an
+automatic target: the cascade folds sources under one Node Type label, and
+merging across labels would silently create a same-named node of the wrong
+type — cross-label canonical candidates are reported (`cross_label=true`)
+for an explicit decision instead. `status="merged"` is reported only when
+sources were actually folded; a cascade that folds nothing refuses rather
+than claiming a false success. The refusal is the conservative default: a
+two-line human follow-up beats a silently wrong graph rewiring. No LLM
+judgment anywhere triggers an automatic merge — the judge only produces
+reports.
+
+### The merge reattach vocabulary spans all schemas
+
+The reattach scan considers the union of typed (non-scaffold)
+relationship types across all loaded Schemas, not just the types declared by
+schemas that mention the survivor's Node Type. `upsert_relationship`
+validates tokens per `datasource_id`, not per endpoint type, so a source may
+legitimately carry an edge whose type belongs to an unrelated schema
+(e.g. a default-schema `Concept` with a project-plan `CONTAINS` edge).
+Filtering the vocabulary by the survivor's label would silently drop those
+edges when the source is deleted; the union makes the drop impossible by
+construction.
 
 ### Aliases are written only by merge_entity
 

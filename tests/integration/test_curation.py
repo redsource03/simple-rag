@@ -18,7 +18,7 @@ import uuid
 from typing import Any, Optional
 
 import pytest
-from simple_rag.tools.curation import fetch_candidate_pool, set_entity_judge
+from simple_rag.tools.curation import fetch_candidate_pool, normalize_name, set_entity_judge
 
 pytestmark = pytest.mark.integration
 
@@ -164,7 +164,9 @@ class TestUpsertEntityIntegration:
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
         """check_duplicates=true reports variants with LLM verdicts and
-        leaves every node untouched (stories 5, 7)."""
+        leaves every node untouched (stories 5, 7). The report carries the
+        spec's pool as-is: the same-normalized same-label match stays
+        visible, flagged exact_normalized_match."""
         from simple_rag.tools.upsert_entity import upsert_entity
 
         _seed_entity(graph_driver, "Organization", "facebook")
@@ -176,9 +178,14 @@ class TestUpsertEntityIntegration:
 
         assert result["status"] == "success"
         # The seeded variant normalizes to the same key as the curated
-        # name — one identity, resolved by the upsert itself — so it is
-        # not a duplicate candidate and no report entry remains.
-        assert result["possible_duplicates"] == []
+        # name: the upsert resolved it to the one canonical node (no second
+        # node), and the report still surfaces it as an identity match for
+        # the human to act on — detection never auto-merges.
+        report = result["possible_duplicates"]
+        assert len(report) == 1
+        assert report[0]["name"] == "facebook"
+        assert report[0]["exact_normalized_match"] is True
+        assert report[0]["cross_label"] is False
         assert _entity_count(graph_driver, "Organization", "facebook") == 1
         assert _entity_count(graph_driver, "Organization", "FaceBook") == 0
 
@@ -228,6 +235,41 @@ class TestCandidatePoolIntegration:
         for entry in pool:
             assert "node_type" in entry
             assert "exact_normalized_match" in entry
+
+    def test_python_and_cypher_normalizers_agree_on_accents(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The Python normalize_name and the Cypher lookup expression
+        implement the SAME function (spec identity model): an accented
+        stored name is found by its case/accent variants, and identity
+        lookups resolve accented names instead of missing them.
+
+        Reproduced from review: delete_entity('Concept', 'Café') used to
+        return not-found and leave the node alive because Python computed
+        'cafe' while the graph compared 'café'.
+        """
+        from simple_rag.tools.curation import find_entities_by_identity
+
+        for name in ("Café", "CAFÉ", "café"):
+            _seed_entity(graph_driver, "Concept", name)
+
+        matches = find_entities_by_identity("Concept", normalize_name("Café"))
+        assert {entry["name"] for entry in matches} == {"Café", "CAFÉ", "café"}
+
+    async def test_delete_entity_resolves_accented_identity(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """delete_entity finds an accented stored name through the shared
+        normalization — the review's reproduced failure (story 21/25)."""
+        from simple_rag.tools.delete_entity import delete_entity
+
+        _seed_entity(graph_driver, "Concept", "Café")
+
+        result = await delete_entity(node_type="Concept", name="Café")
+
+        assert result["status"] == "deleted"
+        assert result["entities_deleted"] == 1
+        assert _entity_count(graph_driver, "Concept", "Café") == 0
 
 
 # ---------------------------------------------------------------------------
@@ -345,6 +387,78 @@ class TestMergeEntityIntegration:
         assert len(result["candidates"]) == 1
         assert _entity_count(graph_driver, "Task", "Alpha Task") == 1
         assert _entity_count(graph_driver, "Task", "alpha task") == 1
+
+    async def test_merge_reattaches_edge_types_from_other_schemas(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A source edge whose relationship type belongs to a Schema that
+        does not declare the survivor's Node Type is still reattached.
+
+        upsert_relationship validates tokens per datasource_id, not per
+        endpoint type, so a source may legitimately carry e.g. a
+        project-plan CONTAINS edge from a default-schema Concept. The
+        reattach vocabulary is the union across ALL loaded schemas, so the
+        edge survives the merge instead of dying with DETACH DELETE
+        (stories 14-15).
+        """
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (canonical:__Entity__:Concept {name: 'beta milestone', canonical: true})
+                CREATE (source:__Entity__:Concept {name: 'Beta Milestone '})
+                CREATE (other:__Entity__:Task {name: 'Alpha Task'})
+                CREATE (source)-[:CONTAINS]->(other)
+                """
+            )
+        set_entity_judge(_fake_judge(set(), verdict="different"))
+
+        result = await merge_entity(entity_name="beta milestone", node_type="Concept")
+
+        assert result["status"] == "merged", result
+        assert result["sources_deleted"] == 1
+        assert _entity_count(graph_driver, "Concept", "Beta Milestone ") == 0
+        # The CONTAINS edge moved to the survivor even though no schema
+        # declaring Concept owns the type under Concept's label.
+        assert _edge_count(graph_driver, "beta milestone", "CONTAINS", "Alpha Task") == 1
+
+    async def test_merge_refuses_cross_label_canonical_candidate(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A canonical candidate under a DIFFERENT Node Type is never an
+        automatic target: the tool refuses and reports the candidate
+        cross-label instead of silently creating a same-named node of the
+        wrong type (stories 12-13).
+
+        Reproduced from review: merging Task:'Alfa' with a canonical
+        Milestone:'Alpha' candidate used to report a false 'merged' and
+        spawn a spurious Milestone:'Alpha' node.
+        """
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (:__Entity__:Milestone {name: 'Alpha', canonical: true})
+                CREATE (source:__Entity__:Task {name: 'Alfa'})
+                CREATE (peer:__Entity__:Task {name: 'Zeta'})
+                CREATE (source)-[:CONTAINS]->(peer)
+                """
+            )
+        set_entity_judge(_fake_judge({0}, verdict="same"))
+
+        result = await merge_entity(entity_name="Alfa", node_type="Task")
+
+        assert result["status"] == "refused", result
+        cross_label = [entry for entry in result["candidates"] if entry.get("cross_label") is True]
+        assert cross_label, "the canonical Milestone candidate must be reported cross-label"
+        assert cross_label[0]["canonical"] is True
+        # Nothing was written: the source is alive with its edge intact and
+        # no spurious Milestone node was created.
+        assert _entity_count(graph_driver, "Task", "Alfa") == 1
+        assert _edge_count(graph_driver, "Alfa", "CONTAINS", "Zeta") == 1
+        assert _entity_count(graph_driver, "Milestone", "Alpha") == 1
 
     async def test_merge_stamps_survivor_and_keeps_canonical(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None

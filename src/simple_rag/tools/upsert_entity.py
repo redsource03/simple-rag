@@ -3,7 +3,7 @@
 Creates or updates exactly one Entity node for a (Node Type, name) identity,
 stamped with the boolean ``canonical`` property, and optionally reports
 likely duplicate variants for human curation. The name is normalized for
-lookup (case-fold, trim, punctuation/whitespace collapsed), so "FaceBook"
+lookup (lowercase, trim, punctuation/whitespace collapsed), so "FaceBook"
 and "facebook" resolve to the same canonical node: the update path matches
 every node with the identity and never creates a second one. The stored
 name is the caller's raw string on create and is never rewritten on update.
@@ -86,18 +86,20 @@ async def upsert_entity(
 
     The node carries the schema Node Type label plus the library's
     ``__Entity__`` marker label and is matched on the **normalized** name
-    (case-fold, trim, punctuation/whitespace collapsed), so "FaceBook" and
+    (lowercase, trim, punctuation/whitespace collapsed), so "FaceBook" and
     "facebook" resolve to the same canonical node — an update never spawns
     a second node. Every node with the identity is stamped ``canonical=true``
     and — when a description is supplied — updated with it (curation can
     refine descriptions over time); an existing node's stored name is never
     rewritten, and a missing node is created with the caller's raw name.
 
-    When ``check_duplicates`` is true (the default), a deterministic Cypher
+    When ``check_duplicates`` is true (the default), the deterministic Cypher
     candidate pool (same-normalized matches plus fuzzy near-misses,
     cross-label candidates flagged) is judged by one LLM call and returned
     as ``possible_duplicates`` with same/different/unsure verdicts. The
-    report is informational: nothing is ever auto-merged.
+    report is the pool as-is — same-label identity matches stay visible,
+    flagged ``exact_normalized_match`` — and is informational: nothing is
+    ever auto-merged.
 
     Args:
         node_type: The schema Node Type label for the entity.
@@ -143,21 +145,15 @@ async def upsert_entity(
 
         possible_duplicates: list[dict[str, Any]] = []
         if check_duplicates:
-            # Same-normalized matches under the curated Node Type are not
-            # duplicate candidates: the upsert just folded every node with
-            # that identity into one canonical entity (whatever its stored
-            # spelling). Only cross-label or fuzzy near-miss candidates
-            # remain for the judgment report.
-            candidates = [
-                candidate
-                for candidate in fetch_candidate_pool(normalized)
-                if not (
-                    candidate["node_type"] == node_type
-                    and normalize_name(candidate["name"]) == normalized
-                )
-            ]
+            # The report carries the spec's pool as-is: same-normalized
+            # matches plus fuzzy near-misses. Same-label identity matches
+            # (nodes the upsert just folded into this canonical entity) are
+            # kept and flagged exact_normalized_match, so a surviving
+            # duplicate under the curated Node Type stays visible for
+            # curation (story 5); only cross-label candidates add the
+            # cross_label flag.
             possible_duplicates = await run_duplicate_judgment(
-                candidates, curated_name=name, node_type=node_type
+                fetch_candidate_pool(normalized), curated_name=name, node_type=node_type
             )
 
         logger.info(
