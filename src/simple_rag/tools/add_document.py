@@ -61,6 +61,75 @@ RETURN c.index AS chunk_index,
 ORDER BY chunk_index
 """
 
+_DELTA_QUERY = """
+MATCH (d:Document {document_id: $document_id})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:FROM_CHUNK]-(e:__Entity__)
+WITH collect(DISTINCT e) AS entities
+UNWIND entities AS entity
+WITH entities, entity
+OPTIONAL MATCH (entity)-[r]->(other)
+WHERE other IN entities
+  AND other <> entity
+  AND NOT type(r) IN ['FROM_DOCUMENT', 'FROM_CHUNK', 'NEXT_CHUNK']
+RETURN DISTINCT elementId(entity) AS entity_element_id,
+       entity.name AS entity_name,
+       [l IN labels(entity) WHERE l <> '__Entity__'][0] AS entity_node_type,
+       elementId(r) AS edge_element_id,
+       type(r) AS edge_type,
+       entity.name AS from_name,
+       [l IN labels(entity) WHERE l <> '__Entity__'][0] AS from_node_type,
+       other.name AS to_name,
+       [l IN labels(other) WHERE l <> '__Entity__'][0] AS to_node_type
+"""
+
+
+def _build_graph_delta(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
+    """Shape the delta-query rows into the response's ``entities``/``edges`` lists.
+
+    Pure response shaping (no driver) so it is unit-testable in isolation:
+    the ``entities`` list is deduplicated by element id; the ``edges`` list
+    is deduplicated by edge element id. Element ids are informational only.
+    """
+    entities: dict[str, dict[str, Any]] = {}
+    edges: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        element_id = row["entity_element_id"]
+        if element_id is not None and element_id not in entities:
+            entities[element_id] = {
+                "element_id": element_id,
+                "name": row["entity_name"],
+                "node_type": row["entity_node_type"],
+            }
+        edge_id = row["edge_element_id"]
+        if edge_id is not None and edge_id not in edges:
+            edges[edge_id] = {
+                "element_id": edge_id,
+                "type": row["edge_type"],
+                "from": {"name": row["from_name"], "node_type": row["from_node_type"]},
+                "to": {"name": row["to_name"], "node_type": row["to_node_type"]},
+            }
+    return {"entities": list(entities.values()), "edges": list(edges.values())}
+
+
+def _fetch_graph_delta(document_id: str) -> dict[str, list[dict[str, Any]]]:
+    """Run the post-ingestion delta query and shape its rows.
+
+    Best-effort like the failed-chunk detection: the document is already
+    committed, so a query failure degrades to empty lists with a warning
+    instead of failing a successful ingest.
+    """
+    try:
+        driver = _get_driver()
+        with driver.session(database=Neo4jConfig.from_env().database) as session:
+            rows = list(session.run(_DELTA_QUERY, document_id=document_id))
+    except Exception:
+        logger.warning(
+            "add_document: graph-delta query failed; reporting no delta (document_id=%s)",
+            document_id,
+            exc_info=True,
+        )
+        return {"entities": [], "edges": []}
+    return _build_graph_delta(rows)
+
 
 def _build_failed_chunks(rows: Iterable[Any]) -> list[dict[str, Any]]:
     """Shape detection-query rows into the response's ``failed_chunks`` list.
@@ -252,6 +321,12 @@ async def add_document(
                 "relationships_extracted": int,
                 "chunks_total": int,
                 "failed_chunks": [{"index": int, "text_preview": str}],
+                "entities": [{"element_id": str, "name": str, "node_type": str}],
+                "relationships": [
+                    {"element_id": str, "type": str,
+                     "from": {"name": str, "node_type": str},
+                     "to": {"name": str, "node_type": str}}
+                ],
                 "source": str | None,
                 "tags": list[str],
                 "message": str,
@@ -262,6 +337,12 @@ async def add_document(
         produced zero entities (each with its chunk index and a bounded
         text preview), ordered by chunk index — empty when ingestion was
         clean, but always present so the response shape is stable.
+        ``entities`` and ``relationships`` describe the document's graph
+        delta — the Entity nodes attached to its chunks and the typed
+        entity-to-entity edges among them, each with its (informational)
+        element id. Scaffold relationships (FROM_DOCUMENT, FROM_CHUNK,
+        NEXT_CHUNK) are excluded. Both lists are always present; a failed
+        delta query degrades them to empty lists.
         On failure:
             {
                 "status": "error",
@@ -298,6 +379,8 @@ async def add_document(
 
         failed_chunks, chunks_total = _detect_failed_chunks(document_id)
 
+        graph_delta = _fetch_graph_delta(document_id)
+
         if failed_chunks:
             logger.warning(
                 "add_document: %d of %d chunks produced no entities "
@@ -316,6 +399,8 @@ async def add_document(
             "relationships_extracted": counts["relationships"],
             "chunks_total": chunks_total,
             "failed_chunks": failed_chunks,
+            "entities": graph_delta["entities"],
+            "relationships": graph_delta["edges"],
             "source": source,
             "tags": tags or [],
             "message": "Extracted entities and relationships",
