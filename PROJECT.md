@@ -86,13 +86,12 @@ When asked to propose ideas or features:
 
 1. Check the idea against the **Goal** — does it make the agent-memory backbone simpler, more structured, more reliable, or more domain-adaptable?
 2. Prefer **schema-driven extensions** (new YAML schemas, richer vocabulary) over new hardcoded behavior.
-3. Respect the constraints in **Out of scope** and the architectural decisions already recorded in docs/adr/ and GLOSSARY.md — read those before proposing anything touching ingestion, indexes, or retrieval.
+3. Respect the constraints in **Out of scope** and the domain terminology already recorded in GLOSSARY.md — read it before proposing anything touching ingestion, indexes, or retrieval.
 4. A good proposal names which current feature it extends and how it would be tested within the existing three-tier test strategy.
 
 ## Pointers
 
 - README.md — setup, architecture layout, testing instructions
 - GLOSSARY.md — domain terminology (read before proposing domain changes)
-- docs/adr/ — architectural decisions
 - docs/agents/ — issue tracker and domain doc conventions for contributors
 - AGENTS.md — contributor agent instructions

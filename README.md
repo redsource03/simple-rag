@@ -94,8 +94,5 @@ SIMPLE_RAG_TEST_LLM=1 poetry run pytest
 
 ## Codebase Design
 
-See `docs/adr/` for the architectural decision records (integration test
-strategy, schema-declared vector indexes, default-schema vocabulary).
-
 See `PROJECT.md` for the project goal, roadmap, and current stats.
 See `GLOSSARY.md` for domain terminology.
