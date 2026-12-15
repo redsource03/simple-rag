@@ -493,10 +493,10 @@ class TestMergeEntityRefusal:
             result = _run(module.merge_entity(entity_name="Alpha Task", node_type="Task"))
 
         assert result["status"] == "merged"
-        survivor_type, survivor_name, passed_sources, _rel_types = merge.call_args.args
+        survivor_type, survivor_name, passed_identities, _rel_types = merge.call_args.args
         assert survivor_name == "alpha   task"
-        assert normalize_name("Alpha-Task") == "alpha task" in passed_sources
-        assert all(name == normalize_name(name) for name in passed_sources)
+        assert passed_identities == [normalize_name("Alpha Task")]
+        assert all(name == normalize_name(name) for name in passed_identities)
 
     def test_judge_receives_unfiltered_pool_with_source_flags(self) -> None:
         """The judge sees the FULL candidate pool — identity matches are

@@ -27,7 +27,9 @@ from simple_rag.tools.curation import (
 
 logger = logging.getLogger(__name__)
 
-_SOURCE_MATCH = f"{_cypher_normalized_name('source.name')} IN $source_names" " AND source <> target"
+_SOURCE_MATCH = (
+    f"{_cypher_normalized_name('source.name')} IN $source_names AND source <> target"
+)
 
 _REATTACH_OUTGOING_TEMPLATE = """
 MATCH (target:__Entity__:{target_label})
@@ -102,7 +104,6 @@ def merge_nodes(
         "target_name": target_name,
         "source_names": source_names,
     }
-    source_match = _SOURCE_MATCH
     edges_reattached = 0
     sources_deleted = 0
     timeout = write_transaction_timeout()
@@ -111,13 +112,13 @@ def merge_nodes(
             validate_identifier(rel_type, "relationship_type")
             for template in (_REATTACH_OUTGOING_TEMPLATE, _REATTACH_INCOMING_TEMPLATE):
                 query = template.format(
-                    target_label=node_type, reltype=rel_type, source_match=source_match
+                    target_label=node_type, reltype=rel_type, source_match=_SOURCE_MATCH
                 )
                 record = session.run(query, timeout=timeout, **base_params).single()
                 if record is not None:
                     edges_reattached += int(record["reattached"] or 0)
         record = session.run(
-            _FINALIZE_MERGE_QUERY.format(target_label=node_type, source_match=source_match),
+            _FINALIZE_MERGE_QUERY.format(target_label=node_type, source_match=_SOURCE_MATCH),
             timeout=timeout,
             **base_params,
         ).single()

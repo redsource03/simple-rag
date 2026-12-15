@@ -168,15 +168,11 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
             )
         sources = find_entities_by_identity(node_type, normalized)
         source_names = {source["name"] for source in sources}
-        # The cascade speaks the identity model: sources are matched by
-        # normalized name, so variant spellings that differ beyond case
-        # ("Alpha-Task" vs "alpha   task") fold into the survivor.
-        source_identities = {normalized}
 
         # The judge sees the FULL pool, unfiltered (identity matches flagged
-        # via exact_normalized_match, not excluded) — merging against a
-        # string filter starves the refusal report exactly when judgment is
-        # most needed. Report-only: it never triggers an automatic merge.
+        # via exact_normalized_match, not excluded) — filtering would starve
+        # the refusal report exactly when judgment is most needed. Report-only:
+        # it never triggers an automatic merge.
         candidates = fetch_candidate_pool(normalized)
         judgments = await run_duplicate_judgment(
             candidates, curated_name=entity_name, node_type=node_type
@@ -187,11 +183,10 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
 
         canonical_sources = [source for source in sources if source["canonical"] is True]
         # Deterministic resolution (the judge never triggers a merge):
-        # canonical pool candidates are only eligible when they don't share
+        # a canonical pool candidate is eligible only when it doesn't share
         # the merge identity — an exact-normalized-match candidate is a
         # merge source the cascade deletes before the survivor could ever
-        # be looked up, so counting it would fabricate a refusal. Only
-        # near-miss pool candidates (a different identity) are eligible.
+        # be looked up, so counting it would fabricate a refusal.
         canonical_candidates = [
             entry
             for entry in judgments
@@ -214,7 +209,11 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
             result = merge_nodes(
                 survivor_type,
                 survivor_name,
-                sorted(source_identities),
+                # merge_nodes matches sources by the shared normalized-name
+                # identity expression, so passing the merge's own normalized
+                # name folds every variant spelling of the identity — beyond
+                # case included — into the survivor.
+                [normalized],
                 _reattach_relationship_types(),
             )
             if result["sources_deleted"] == 0 and source_names:
