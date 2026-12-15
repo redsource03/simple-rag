@@ -19,15 +19,21 @@ from typing import Sequence
 
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
-from simple_rag.tools.curation import validate_identifier, write_transaction_timeout
+from simple_rag.tools.curation import (
+    _cypher_normalized_name,
+    validate_identifier,
+    write_transaction_timeout,
+)
 
 logger = logging.getLogger(__name__)
+
+_SOURCE_MATCH = f"{_cypher_normalized_name('source.name')} IN $source_names AND source <> target"
 
 _REATTACH_OUTGOING_TEMPLATE = """
 MATCH (target:__Entity__:{target_label})
 WHERE target.name = $target_name
 MATCH (source:__Entity__:{target_label})
-WHERE source.name IN $source_names AND source <> target
+WHERE source.name IS NOT NULL AND {source_match}
 WITH collect(DISTINCT source) AS sources, target
 UNWIND sources AS src
 MATCH (src)-[r:{reltype}]->(dst)
@@ -42,7 +48,7 @@ _REATTACH_INCOMING_TEMPLATE = """
 MATCH (target:__Entity__:{target_label})
 WHERE target.name = $target_name
 MATCH (source:__Entity__:{target_label})
-WHERE source.name IN $source_names AND source <> target
+WHERE source.name IS NOT NULL AND {source_match}
 WITH collect(DISTINCT source) AS sources, target
 UNWIND sources AS src
 MATCH (src)<-[r:{reltype}]-(dst)
@@ -58,7 +64,7 @@ MATCH (target:__Entity__:{target_label})
 WHERE target.name = $target_name
 WITH target
 MATCH (source:__Entity__:{target_label})
-WHERE source.name IN $source_names AND source <> target
+WHERE source.name IS NOT NULL AND {source_match}
 WITH target, collect(source) AS sources
 FOREACH (absorbed IN [n IN [s IN sources | s.name]
                       WHERE NOT n IN coalesce(target.aliases, [])] |
@@ -77,6 +83,10 @@ def merge_nodes(
 ) -> dict[str, int]:
     """Reattach source entities' edges to the target; alias, stamp, delete sources.
 
+    Sources are matched by the shared normalized-name identity expression
+    (the same function every curation lookup uses), so ``source_names`` is a
+    list of NORMALIZED source names: variant spellings that differ beyond
+    case ("Alpha-Task" / "alpha   task") all fold into the survivor.
     ``relationship_types`` is the schema's typed vocabulary: each type gets
     its own conflict-checked reattach clause in both directions, so the
     target's existing edge of that type to an endpoint wins over a source
@@ -99,12 +109,14 @@ def merge_nodes(
         for rel_type in relationship_types:
             validate_identifier(rel_type, "relationship_type")
             for template in (_REATTACH_OUTGOING_TEMPLATE, _REATTACH_INCOMING_TEMPLATE):
-                query = template.format(target_label=node_type, reltype=rel_type)
+                query = template.format(
+                    target_label=node_type, reltype=rel_type, source_match=_SOURCE_MATCH
+                )
                 record = session.run(query, timeout=timeout, **base_params).single()
                 if record is not None:
                     edges_reattached += int(record["reattached"] or 0)
         record = session.run(
-            _FINALIZE_MERGE_QUERY.format(target_label=node_type),
+            _FINALIZE_MERGE_QUERY.format(target_label=node_type, source_match=_SOURCE_MATCH),
             timeout=timeout,
             **base_params,
         ).single()

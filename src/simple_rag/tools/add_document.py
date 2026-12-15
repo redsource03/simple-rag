@@ -25,6 +25,7 @@ from fastmcp import FastMCP
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.graph.pipeline import _get_kg_pipeline
+from simple_rag.tools.curation import write_transaction_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -72,14 +73,16 @@ WHERE other IN entities
   AND NOT type(r) IN ['FROM_DOCUMENT', 'FROM_CHUNK', 'NEXT_CHUNK']
 RETURN DISTINCT elementId(entity) AS entity_element_id,
        entity.name AS entity_name,
-       [l IN labels(entity) WHERE l <> '__Entity__'][0] AS entity_node_type,
+       [l IN labels(entity) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0] AS entity_node_type,
        elementId(r) AS edge_element_id,
        type(r) AS edge_type,
        entity.name AS from_name,
-       [l IN labels(entity) WHERE l <> '__Entity__'][0] AS from_node_type,
+       [l IN labels(entity) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0] AS from_node_type,
        other.name AS to_name,
-       [l IN labels(other) WHERE l <> '__Entity__'][0] AS to_node_type
+       [l IN labels(other) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0] AS to_node_type
 """
+
+_STRIP_BUILDER_CHUNK_SIZE = 5000
 
 
 def _build_graph_delta(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
@@ -108,6 +111,71 @@ def _build_graph_delta(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
                 "to": {"name": row["to_name"], "node_type": row["to_node_type"]},
             }
     return {"entities": list(entities.values()), "edges": list(edges.values())}
+
+
+_STRIP_BUILDER_QUERY = """
+MATCH (n:__KGBuilder__)
+WITH elementId(n) AS eid
+ORDER BY eid
+LIMIT $limit
+MATCH (n)
+WHERE elementId(n) = eid
+REMOVE n:__KGBuilder__
+RETURN count(*) AS stripped
+"""
+
+
+def strip_builder_labels() -> int:
+    """Remove the library's ``__KGBuilder__`` staging label from every node.
+
+    SimpleKGPipeline's upsert creates each extracted node under the
+    ``__KGBuilder__`` label and never removes it after the write
+    transaction, so pipeline-created entities carry ``[__KGBuilder__,
+    __Entity__, <SchemaLabel>]``. The label is only a staging marker
+    (graphrag's resolver treats it as reserved; its own queries reference
+    it inside the write transaction only), so removing it post-ingest is
+    safe and leaves the schema label and ``__Entity__`` marker untouched.
+
+    Batched in chunks of ``_STRIP_BUILDER_CHUNK_SIZE`` nodes per
+    transaction so a large ingest does not blow the write transaction
+    limit. Safe to call on a clean graph (no-op).
+
+    Returns:
+        The number of nodes stripped. A query failure degrades to a
+        warning and a count of what was stripped before the failure —
+        cleanup is best-effort and must never fail the ingest around it.
+    """
+    driver = _get_driver()
+    stripped = 0
+    try:
+        with driver.session(database=Neo4jConfig.from_env().database) as session:
+            while True:
+                records = list(
+                    session.run(
+                        _STRIP_BUILDER_QUERY,
+                        limit=_STRIP_BUILDER_CHUNK_SIZE,
+                        timeout=write_transaction_timeout(),
+                    )
+                )
+                if not records:
+                    break
+                batch = int(records[0]["stripped"] or 0)
+                stripped += batch
+                if batch < _STRIP_BUILDER_CHUNK_SIZE:
+                    break
+    except Exception:
+        logger.warning(
+            "add_document: __KGBuilder__ label strip failed; leaving staging "
+            "labels in place (stripped_so_far=%d)",
+            stripped,
+            exc_info=True,
+        )
+    if stripped:
+        logger.info(
+            "add_document: stripped __KGBuilder__ staging label from %d node(s)",
+            stripped,
+        )
+    return stripped
 
 
 def _fetch_graph_delta(document_id: str) -> dict[str, list[dict[str, Any]]]:
@@ -376,6 +444,8 @@ async def add_document(
         )
 
         counts = _count_extraction(kg_pipeline, result, datasource_id)
+
+        strip_builder_labels()
 
         failed_chunks, chunks_total = _detect_failed_chunks(document_id)
 

@@ -84,20 +84,25 @@ class TestEntityWriteShape:
         assert f"(:{BASE_ENTITY_LABEL})" not in generated_query
 
     def test_query_strips_base_entity_label_from_entity_type(self, generated_query: str) -> None:
-        """The reported entity_type strips __Entity__ via the exact expression.
+        """The reported entity_type strips __Entity__ and __KGBuilder__ via
+        the exact expression.
 
         A substring check like ``BASE_ENTITY_LABEL.strip("_") in query``
         asserts the word "Entity" (nearly always true); assert the exact
         generated expression instead.
         """
         assert (
-            f'[l IN labels(e) WHERE l <> "{BASE_ENTITY_LABEL}"][0] AS entity_type'
-            in generated_query
+            f'[l IN labels(e) WHERE NOT l IN ["{BASE_ENTITY_LABEL}", "__KGBuilder__"]][0]'
+            " AS entity_type" in generated_query
         )
 
     def test_query_strips_base_entity_label_from_neighbor_type(self, generated_query: str) -> None:
-        """Neighbor types reported in connections strip __Entity__ exactly."""
-        assert f'[l IN labels(neighbor) WHERE l <> "{BASE_ENTITY_LABEL}"][0]' in (generated_query)
+        """Neighbor types reported in connections strip __Entity__ and
+        __KGBuilder__ exactly."""
+        assert (
+            f'[l IN labels(neighbor) WHERE NOT l IN ["{BASE_ENTITY_LABEL}", "__KGBuilder__"]][0]'
+            in (generated_query)
+        )
 
     def test_entity_type_filter_keeps_exact_rejection_expression(self) -> None:
         """With entity_types narrowed, the exact expression is still pinned."""
@@ -108,7 +113,10 @@ class TestEntityWriteShape:
             ),
             entity_types=["Task"],
         )
-        assert f'[l IN labels(e) WHERE l <> "{BASE_ENTITY_LABEL}"][0] AS entity_type' in query
+        assert (
+            f'[l IN labels(e) WHERE NOT l IN ["{BASE_ENTITY_LABEL}", "__KGBuilder__"]][0]'
+            " AS entity_type" in query
+        )
 
 
 class TestSchemaVocabularyInQuery:

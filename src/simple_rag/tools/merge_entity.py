@@ -4,10 +4,16 @@ Given an entity name and Node Type, deterministically normalizes the name,
 finds every node with that identity, builds the fuzzy-similar candidate
 pool, and has the LLM judge each candidate. Target resolution is
 conservative: exactly one ``canonical=true`` candidate means the merge
-proceeds automatically into it; zero or two-or-more canonical candidates
-means the tool REFUSES and returns the candidate report (with judgments)
-for an explicit follow-up decision. A canonical candidate under a
-different Node Type is never an automatic target — the merge cascade keys
+proceeds automatically into it; two-or-more canonical candidates means the
+tool REFUSES and returns the candidate report (with judgments) for an
+explicit follow-up decision. One exception: when no canonical candidate
+exists AND no source has been declared canonical (``canonical`` is NULL or
+false — nobody has declared anything yet), the merge proceeds without a
+pre-declared canonical — the merge_entity invocation itself acts as the
+declaration, with the survivor being the source whose raw name equals the
+entity_name argument exactly, else the first source. A canonical candidate
+under a different Node Type is never an
+automatic target — the merge cascade keys
 on one Node Type label, so merging across labels would silently create a
 same-named node of the wrong type; cross-label canonical candidates are
 reported for an explicit human decision instead.
@@ -93,19 +99,31 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
     """Merge variant duplicates of an entity into its canonical survivor.
 
     The entity name is normalized for lookup; every node with the
-    (Node Type, normalized name) identity is a merge source. A deterministic
-    Cypher candidate pool (fuzzy-similar entities elsewhere in the graph) is
-    judged by one LLM call and reported alongside the outcome.
+    (Node Type, normalized name) identity is a merge source. The deterministic
+    Cypher candidate pool goes to one LLM judgment call UNFILTERED — every
+    candidate is judged, and each report entry is flagged
+    ``is_merge_source`` when it shares the merge's normalized identity — so
+    the curator sees exactly which nodes the merge folds and how the judge
+    rated each candidate. The judge only produces reports; target resolution
+    stays deterministic (the canonical flag decides).
 
     Target resolution:
 
     - Exactly one ``canonical=true`` candidate under the merge's Node Type
       → merge into it automatically (the target is created on the fly with
       ``canonical=true`` when the canonical node doesn't exist yet).
-    - Zero or two-or-more canonical candidates → refuse: the response
-      carries ``status="refused"`` and the candidate report (with
-      judgments) so a human can decide explicitly and re-invoke. Nothing is
-      written on refusal.
+    - Zero canonical candidates AND no source declared canonical
+      (``canonical`` NULL or false — nobody has declared anything yet) →
+      merge without a pre-declared canonical: this invocation acts as the
+      declaration. The survivor is the source whose raw name equals
+      ``entity_name`` exactly, else the first source found; it always
+      exists (it came from the identity lookup), so nothing is created on
+      the fly.
+    - Otherwise (no node carries the identity, or two-or-more canonical
+      candidates) → refuse: the response carries
+      ``status="refused"`` and the candidate report (with judgments) so a
+      human can decide explicitly and re-invoke. Nothing is written on
+      refusal.
     - A canonical candidate under a DIFFERENT Node Type never becomes an
       automatic target: the cascade folds sources under one Node Type
       label, and merging across labels would silently create a same-named
@@ -134,14 +152,15 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
                 "aliases": list[str],
                 "message": str,
             }
-        On refusal (zero or multiple canonical candidates):
+        On refusal (empty identity group or multiple canonical candidates):
             {
                 "status": "refused",
                 "entity_name": str,
                 "node_type": str,
                 "candidates": [
                     {"name": str, "node_type": str, "cross_label": bool,
-                     "exact_normalized_match": bool, "canonical": bool | None,
+                     "exact_normalized_match": bool, "is_merge_source": bool,
+                     "canonical": bool | None,
                      "verdict": "same"|"different"|"unsure", "reason": str}
                 ],
                 "message": str,
@@ -164,26 +183,39 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
         sources = find_entities_by_identity(node_type, normalized)
         source_names = {source["name"] for source in sources}
 
-        candidates = [
-            candidate
-            for candidate in fetch_candidate_pool(normalized)
-            if candidate["name"] not in source_names
-        ]
+        candidates = fetch_candidate_pool(normalized)
         judgments = await run_duplicate_judgment(
             candidates, curated_name=entity_name, node_type=node_type
         )
+        judgments = [
+            {**entry, "is_merge_source": entry["exact_normalized_match"]} for entry in judgments
+        ]
 
         canonical_sources = [source for source in sources if source["canonical"] is True]
         canonical_candidates = [
             entry
             for entry in judgments
-            if entry.get("canonical") is True and entry["node_type"] == node_type
+            if entry.get("canonical") is True
+            and entry["node_type"] == node_type
+            and not entry["exact_normalized_match"]
         ]
         canonical_count = len(canonical_sources) + len(canonical_candidates)
 
-        if canonical_count == 1:
+        all_undeclared_sources = (
+            canonical_count == 0
+            and bool(sources)
+            and all(s["canonical"] is not True for s in sources)
+        )
+
+        if canonical_count == 1 or all_undeclared_sources:
             if canonical_sources:
                 survivor_name = canonical_sources[0]["name"]
+                survivor_type = node_type
+            elif all_undeclared_sources:
+                survivor_name = next(
+                    (source["name"] for source in sources if source["name"] == entity_name),
+                    sources[0]["name"],
+                )
                 survivor_type = node_type
             else:
                 survivor = canonical_candidates[0]
@@ -194,7 +226,7 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
             result = merge_nodes(
                 survivor_type,
                 survivor_name,
-                sorted(source_names),
+                [normalized],
                 _reattach_relationship_types(),
             )
             if result["sources_deleted"] == 0 and source_names:
@@ -210,8 +242,9 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
                     "node_type": node_type,
                     "candidates": judgments,
                     "message": (
-                        "The merge cascade folded no source nodes (the survivor "
-                        "and sources do not share the identity in the graph); "
+                        "The merge cascade folded no source nodes: the merge's "
+                        "normalized identity matched no source nodes in the "
+                        "graph (nothing to do, or the graph is inconsistent); "
                         "nothing was changed. Review the candidate report and "
                         "re-invoke merge_entity explicitly."
                     ),
@@ -241,16 +274,26 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
             node_type,
             entity_name,
         )
+        if canonical_count == 0:
+            message = (
+                "No node in the graph carries the merge identity and no "
+                "canonical candidate exists; nothing was changed. Review "
+                "the candidate report, create the entity with upsert_entity "
+                "(or re-invoke merge_entity against an existing identity), "
+                "then re-invoke merge_entity."
+            )
+        else:
+            message = (
+                "No unique canonical candidate for the merge; nothing was "
+                "changed. Review the candidate report, declare the canonical "
+                "form with upsert_entity, then re-invoke merge_entity."
+            )
         return {
             "status": "refused",
             "entity_name": entity_name,
             "node_type": node_type,
             "candidates": judgments,
-            "message": (
-                "No unique canonical candidate for the merge; nothing was "
-                "changed. Review the candidate report, declare the canonical "
-                "form with upsert_entity, then re-invoke merge_entity."
-            ),
+            "message": message,
         }
 
     except Exception as exc:

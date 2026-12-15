@@ -50,7 +50,7 @@ class SchemaVocabulary(NamedTuple):
 # the shape the RETURN clause expects.
 _COLLECT_CONNECTIONS = """collect(DISTINCT {
          name: neighbor.name,
-         type: [l IN labels(neighbor) WHERE l <> "__Entity__"][0],
+         type: [l IN labels(neighbor) WHERE NOT l IN ["__Entity__", "__KGBuilder__"]][0],
          hops: length(path)
      }) AS raw_connections"""
 
@@ -223,7 +223,7 @@ RETURN node.text AS chunk_text,
        doc.document_id AS document_id,
        doc.title AS document_title,
        e.name AS entity_name,
-       [l IN labels(e) WHERE l <> "__Entity__"][0] AS entity_type,
+       [l IN labels(e) WHERE NOT l IN ["__Entity__", "__KGBuilder__"]][0] AS entity_type,
        e.description AS entity_description,
        connections,
        score

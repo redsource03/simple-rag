@@ -199,6 +199,43 @@ class TestUpsertEntityIntegration:
         assert _entity_count(graph_driver, "Organization", "facebook") == 1
         assert _entity_count(graph_driver, "Organization", "FaceBook") == 0
 
+    async def test_upsert_canonical_false_creates_unflagged_node(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """canonical=false seeds a plain variant node without the canonical
+        stamp (issue #39, story 12): the documented curation workflow
+        (seed variants -> stamp one canonical -> merge) starts here."""
+        from simple_rag.tools.upsert_entity import upsert_entity
+
+        result = await upsert_entity(
+            node_type="Organization", name="FaceBook", canonical=False, check_duplicates=False
+        )
+
+        assert result["status"] == "success"
+        assert result["canonical"] is False
+        assert _entity_count(graph_driver, "Organization", "FaceBook") == 1
+        assert _canonical_of(graph_driver, "Organization", "FaceBook") is False
+
+    async def test_upsert_canonical_false_un_stamps_existing_node(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A mistaken canonical declaration is recoverable without
+        delete_entity: upserting the identity with canonical=false clears
+        the flag (issue #39, story 14)."""
+        from simple_rag.tools.upsert_entity import upsert_entity
+
+        await upsert_entity(node_type="Organization", name="Facebook", check_duplicates=False)
+        assert _canonical_of(graph_driver, "Organization", "Facebook") is True
+
+        un_stamped = await upsert_entity(
+            node_type="Organization", name="facebook", canonical=False, check_duplicates=False
+        )
+
+        assert un_stamped["status"] == "success"
+        assert un_stamped["canonical"] is False
+        assert _entity_count(graph_driver, "Organization", "Facebook") == 1
+        assert _canonical_of(graph_driver, "Organization", "Facebook") is False
+
     async def test_cross_label_candidate_flagged(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
@@ -273,6 +310,65 @@ class TestCandidatePoolIntegration:
         assert result["status"] == "deleted"
         assert result["entities_deleted"] == 1
         assert _entity_count(graph_driver, "Concept", "Café") == 0
+
+    def test_pool_reports_schema_node_type_not_builder_label(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A pipeline-created node carries the library's staging label
+        ``__KGBuilder__`` on top of ``__Entity__`` and the schema label;
+        the pool must report the SCHEMA node type, not the staging label —
+        otherwise every pipeline entity reads as cross-label and the
+        canonical-candidate node_type match can never hit."""
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                "CREATE (:__KGBuilder__:__Entity__:Component {name: 'Widget', canonical: true})"
+            )
+
+        pool = fetch_candidate_pool(normalize_name("widget"))
+
+        matches = [entry for entry in pool if entry["name"] == "Widget"]
+        assert len(matches) == 1
+        assert matches[0]["node_type"] == "Component"
+        assert matches[0]["exact_normalized_match"] is True
+
+
+class TestStripBuilderLabelsIntegration:
+    def test_strip_removes_builder_label_and_keeps_the_rest(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """strip_builder_labels removes only the ``__KGBuilder__`` staging
+        label: the schema label and ``__Entity__`` marker survive, and the
+        node stays reachable through both."""
+        from simple_rag.tools.add_document import strip_builder_labels
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run("CREATE (:__KGBuilder__:__Entity__:Component {name: 'Widget'})")
+
+        stripped = strip_builder_labels()
+
+        assert stripped == 1
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run(
+                "MATCH (e:__Entity__:Component {name: 'Widget'}) " "RETURN labels(e) AS labels"
+            ).single()
+        assert record is not None
+        assert set(record["labels"]) == {"__Entity__", "Component"}
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run("MATCH (n:__KGBuilder__) RETURN count(*) AS c").single()
+        assert int(record["c"]) == 0
+
+    def test_strip_is_idempotent_and_safe_on_clean_graph(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A graph with no staging-labeled nodes strips zero and changes
+        nothing — a repeated post-ingest cleanup is a clean no-op."""
+        from simple_rag.tools.add_document import strip_builder_labels
+
+        _seed_entity(graph_driver, "Organization", "Facebook")
+
+        assert strip_builder_labels() == 0
+        assert _entity_count(graph_driver, "Organization", "Facebook") == 1
+        assert strip_builder_labels() == 0
 
 
 class TestMergeEntityIntegration:
@@ -359,6 +455,103 @@ class TestMergeEntityIntegration:
         assert _entity_count(graph_driver, "Task", "Alpa Task") == 0
         assert _aliases_of(graph_driver, "Task", "Alpha Task") == ["Alpa Task"]
 
+    async def test_merge_all_false_sources_proceeds_without_declared_canonical(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The live all-false scenario from issue #39: two same-identity
+        sources seeded with canonical: false and no declared canonical
+        anywhere. The merge_entity invocation acts as the declaration —
+        the survivor is the exact raw-name match of entity_name ('Alpha
+        Task', not the 'ALPHA-TASK' variant), the cascade stamps it
+        canonical, folds the variant, reattaches its edge, and records the
+        absorbed name in aliases."""
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (task:__Entity__:Task {name: 'Alpha Task', canonical: false})
+                CREATE (variant:__Entity__:Task {name: 'ALPHA-TASK', canonical: false})
+                CREATE (ms:__Entity__:Milestone {name: 'Beta Milestone'})
+                CREATE (variant)-[:CONTAINS]->(ms)
+                """
+            )
+        set_entity_judge(_fake_judge(set(), verdict="different"))
+
+        result = await merge_entity(entity_name="Alpha Task", node_type="Task")
+
+        assert result["status"] == "merged", result
+        assert result["target"] == {"name": "Alpha Task", "node_type": "Task"}
+        assert _entity_count(graph_driver, "Task", "ALPHA-TASK") == 0
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run("MATCH (e:__Entity__:Task) RETURN count(*) AS c").single()
+        assert int(record["c"]) == 1
+        assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
+        assert _aliases_of(graph_driver, "Task", "Alpha Task") == ["ALPHA-TASK"]
+        assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
+
+    async def test_merge_all_undeclared_sources_proceeds_without_declared_canonical(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The pipeline shape from issue #39: a freshly-added document's
+        entities carry NO canonical property at all (NULL), so nobody has
+        declared anything. The merge_entity invocation acts as the
+        declaration — the survivor is the exact raw-name match of
+        entity_name ('Alpha Task', not the 'ALPHA-TASK' variant), the
+        cascade stamps it canonical, folds the variant, reattaches its
+        edge, and records the absorbed name in aliases."""
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (task:__Entity__:Task {name: 'Alpha Task'})
+                CREATE (variant:__Entity__:Task {name: 'ALPHA-TASK'})
+                CREATE (ms:__Entity__:Milestone {name: 'Beta Milestone'})
+                CREATE (variant)-[:CONTAINS]->(ms)
+                """
+            )
+        set_entity_judge(_fake_judge(set(), verdict="different"))
+
+        result = await merge_entity(entity_name="Alpha Task", node_type="Task")
+
+        assert result["status"] == "merged", result
+        assert result["target"] == {"name": "Alpha Task", "node_type": "Task"}
+        assert _entity_count(graph_driver, "Task", "ALPHA-TASK") == 0
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run("MATCH (e:__Entity__:Task) RETURN count(*) AS c").single()
+        assert int(record["c"]) == 1
+        assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
+        assert _aliases_of(graph_driver, "Task", "Alpha Task") == ["ALPHA-TASK"]
+        assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
+
+    async def test_merge_works_for_pipeline_shaped_nodes(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The pipeline shape end to end: both same-identity Component
+        nodes carry the library's ``__KGBuilder__`` staging label on top of
+        ``__Entity__`` + schema label, with no canonical flag. The merge
+        must fold them exactly like clean nodes — a regression here is the
+        pool's node_type reporting the staging label instead of the schema
+        label."""
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (:__KGBuilder__:__Entity__:Component {name: 'Widget'})
+                CREATE (:__KGBuilder__:__Entity__:Component {name: 'widget'})
+                """
+            )
+        set_entity_judge(_fake_judge(set(), verdict="different"))
+
+        result = await merge_entity(entity_name="Widget", node_type="Component")
+
+        assert result["status"] == "merged", result
+        assert result["target"] == {"name": "Widget", "node_type": "Component"}
+        assert _entity_count(graph_driver, "Component", "widget") == 0
+        assert _canonical_of(graph_driver, "Component", "Widget") is True
+
     async def test_merge_refuses_on_ambiguity(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
@@ -376,10 +569,11 @@ class TestMergeEntityIntegration:
             )
         set_entity_judge(_fake_judge(set(), verdict="same"))
 
-        result = await merge_entity(entity_name="Alpha Task", node_type="Task")
+        result = await merge_entity(entity_name="alpha task", node_type="Task")
 
         assert result["status"] == "refused", result
-        assert len(result["candidates"]) == 1
+        flagged = {entry["name"] for entry in result["candidates"] if entry["is_merge_source"]}
+        assert flagged == {"Alpha Task", "alpha task"}
         assert _entity_count(graph_driver, "Task", "Alpha Task") == 1
         assert _entity_count(graph_driver, "Task", "alpha task") == 1
 
@@ -473,6 +667,88 @@ class TestMergeEntityIntegration:
 
         assert result["status"] == "merged", result
         assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
+
+    async def test_merge_folds_variants_differing_beyond_case(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The live failure from issue #39: variants whose raw names differ
+        beyond case ("Alpha-Task" / "alpha   task" vs canonical "Alpha Task")
+        share one normalized identity, and the cascade must fold ALL of them
+        into the survivor — edges reattached (with the conflict-drop rule),
+        absorbed names recorded in aliases, sources gone, survivor canonical
+        (stories 1-4).
+
+        The old cascade compared raw source names, so these variants never
+        matched: sources_deleted was 0 and the false-merge guard refused
+        every real merge.
+        """
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (task:__Entity__:Task {name: 'Alpha Task', canonical: true})
+                CREATE (v1:__Entity__:Task {name: 'Alpha-Task'})
+                CREATE (v2:__Entity__:Task {name: 'alpha   task'})
+                CREATE (ms:__Entity__:Milestone {name: 'Beta Milestone'})
+                CREATE (v1)-[:CONTAINS]->(ms)
+                CREATE (task)-[:CONTAINS]->(ms)
+                """
+            )
+        set_entity_judge(_fake_judge(set(), verdict="different"))
+
+        result = await merge_entity(entity_name="Alpha Task", node_type="Task")
+
+        assert result["status"] == "merged", result
+        assert result["target"] == {"name": "Alpha Task", "node_type": "Task"}
+        assert result["sources_deleted"] == 2
+        assert _entity_count(graph_driver, "Task", "Alpha-Task") == 0
+        assert _entity_count(graph_driver, "Task", "alpha   task") == 0
+        assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
+        aliases = set(_aliases_of(graph_driver, "Task", "Alpha Task"))
+        assert {"Alpha-Task", "alpha   task"} <= aliases
+        assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
+
+    async def test_merge_explicit_call_folds_beyond_case_variants(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The documented reliable path (issue #39, story 11): an explicit
+        merge_entity call folds every source of the normalized identity —
+        bounded only by the identity, never by the candidate pool's
+        Levenshtein <= 3 window.
+
+        Seeded: canonical 'Neo4j', the beyond-case variant 'NEO4J' (same
+        identity), and a far node 'neo4j database management system' (edit
+        distance > 3 — the pool can never surface it, and it is a DISTINCT
+        identity). The explicit call on 'Neo4j' folds the beyond-case
+        variant; the pool window stays unchanged and the far, differently-
+        identified node is never falsely folded (recall widening is out of
+        scope).
+        """
+        from simple_rag.tools.merge_entity import merge_entity
+
+        far_name = "neo4j database management system"
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (neo:__Entity__:Concept {name: 'Neo4j', canonical: true})
+                CREATE (v:__Entity__:Concept {name: 'NEO4J'})
+                CREATE (far:__Entity__:Concept {name: $far})
+                """,
+                far=far_name,
+            )
+        pool_names = {entry["name"] for entry in fetch_candidate_pool(normalize_name("neo4j"))}
+        assert far_name not in pool_names  # distance > 3 — the pool misses it
+
+        set_entity_judge(_fake_judge(set(), verdict="different"))
+        result = await merge_entity(entity_name="Neo4j", node_type="Concept")
+
+        assert result["status"] == "merged", result
+        assert result["target"] == {"name": "Neo4j", "node_type": "Concept"}
+        assert result["sources_deleted"] == 1
+        assert _entity_count(graph_driver, "Concept", "NEO4J") == 0
+        assert _canonical_of(graph_driver, "Concept", "Neo4j") is True
+        assert _entity_count(graph_driver, "Concept", far_name) == 1
 
 
 class TestDeleteCurationIntegration:
