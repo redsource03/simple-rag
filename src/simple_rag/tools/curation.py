@@ -224,7 +224,7 @@ WHERE e.name IS NOT NULL
 WITH e, {_cypher_normalized_name("e.name")} AS norm
 WHERE norm <> ''
 WITH collect({{name: e.name, norm: norm, element_id: elementId(e), canonical: e.canonical,
-              node_type: [l IN labels(e) WHERE l <> '__Entity__'][0]}}) AS pool,
+              node_type: [l IN labels(e) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0]}}) AS pool,
      $normalized_name AS target
 UNWIND pool AS cand
 WITH target, cand,

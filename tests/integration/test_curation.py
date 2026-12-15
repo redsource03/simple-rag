@@ -311,6 +311,65 @@ class TestCandidatePoolIntegration:
         assert result["entities_deleted"] == 1
         assert _entity_count(graph_driver, "Concept", "Café") == 0
 
+    def test_pool_reports_schema_node_type_not_builder_label(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A pipeline-created node carries the library's staging label
+        ``__KGBuilder__`` on top of ``__Entity__`` and the schema label;
+        the pool must report the SCHEMA node type, not the staging label —
+        otherwise every pipeline entity reads as cross-label and the
+        canonical-candidate node_type match can never hit."""
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                "CREATE (:__KGBuilder__:__Entity__:Component {name: 'Widget', canonical: true})"
+            )
+
+        pool = fetch_candidate_pool(normalize_name("widget"))
+
+        matches = [entry for entry in pool if entry["name"] == "Widget"]
+        assert len(matches) == 1
+        assert matches[0]["node_type"] == "Component"
+        assert matches[0]["exact_normalized_match"] is True
+
+
+class TestStripBuilderLabelsIntegration:
+    def test_strip_removes_builder_label_and_keeps_the_rest(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """strip_builder_labels removes only the ``__KGBuilder__`` staging
+        label: the schema label and ``__Entity__`` marker survive, and the
+        node stays reachable through both."""
+        from simple_rag.tools.add_document import strip_builder_labels
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run("CREATE (:__KGBuilder__:__Entity__:Component {name: 'Widget'})")
+
+        stripped = strip_builder_labels()
+
+        assert stripped == 1
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run(
+                "MATCH (e:__Entity__:Component {name: 'Widget'}) " "RETURN labels(e) AS labels"
+            ).single()
+        assert record is not None
+        assert set(record["labels"]) == {"__Entity__", "Component"}
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run("MATCH (n:__KGBuilder__) RETURN count(*) AS c").single()
+        assert int(record["c"]) == 0
+
+    def test_strip_is_idempotent_and_safe_on_clean_graph(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """A graph with no staging-labeled nodes strips zero and changes
+        nothing — a repeated post-ingest cleanup is a clean no-op."""
+        from simple_rag.tools.add_document import strip_builder_labels
+
+        _seed_entity(graph_driver, "Organization", "Facebook")
+
+        assert strip_builder_labels() == 0
+        assert _entity_count(graph_driver, "Organization", "Facebook") == 1
+        assert strip_builder_labels() == 0
+
 
 class TestMergeEntityIntegration:
     async def test_merge_reattaches_edges_appends_aliases_deletes_sources(
@@ -465,6 +524,33 @@ class TestMergeEntityIntegration:
         assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
         assert _aliases_of(graph_driver, "Task", "Alpha Task") == ["ALPHA-TASK"]
         assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
+
+    async def test_merge_works_for_pipeline_shaped_nodes(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The pipeline shape end to end: both same-identity Component
+        nodes carry the library's ``__KGBuilder__`` staging label on top of
+        ``__Entity__`` + schema label, with no canonical flag. The merge
+        must fold them exactly like clean nodes — a regression here is the
+        pool's node_type reporting the staging label instead of the schema
+        label."""
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (:__KGBuilder__:__Entity__:Component {name: 'Widget'})
+                CREATE (:__KGBuilder__:__Entity__:Component {name: 'widget'})
+                """
+            )
+        set_entity_judge(_fake_judge(set(), verdict="different"))
+
+        result = await merge_entity(entity_name="Widget", node_type="Component")
+
+        assert result["status"] == "merged", result
+        assert result["target"] == {"name": "Widget", "node_type": "Component"}
+        assert _entity_count(graph_driver, "Component", "widget") == 0
+        assert _canonical_of(graph_driver, "Component", "Widget") is True
 
     async def test_merge_refuses_on_ambiguity(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
