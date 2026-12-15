@@ -336,20 +336,22 @@ def _pool_entry(
 
 class TestMergeEntityRefusal:
     def test_no_canonical_candidate_refuses_with_report(self) -> None:
-        """Zero canonical candidates: refuse, return the judged report,
-        and never touch the graph."""
+        """Zero canonical candidates and NO node with the identity: the
+        all-undeclared merge branch requires at least one source, so the
+        tool refuses, returns the judged report, and never touches the
+        graph. (A source-bearing group with nobody declared canonical
+        merges instead — see the all-NULL/all-false tests below.)"""
         from simple_rag.tools import merge_entity as module
 
         set_entity_judge(_fake_judge({0: "same", 1: "different"}))
         driver = _mock_driver()
-        sources = [{"element_id": "4:s:1", "name": "FB", "canonical": None}]
         pool = [
             _pool_entry("Facebook", "Organization", canonical=None),
             _pool_entry("face book", "Concept", canonical=None),
         ]
         with (
             patch("simple_rag.tools.merge_entity._get_driver", return_value=driver),
-            patch("simple_rag.tools.merge_entity.find_entities_by_identity", return_value=sources),
+            patch("simple_rag.tools.merge_entity.find_entities_by_identity", return_value=[]),
             patch("simple_rag.tools.merge_entity.fetch_candidate_pool", return_value=pool),
         ):
             result = _run(module.merge_entity(entity_name="FB", node_type="Organization"))
@@ -358,6 +360,135 @@ class TestMergeEntityRefusal:
         assert len(result["candidates"]) == 2
         assert all("verdict" in entry for entry in result["candidates"])
         driver.session.assert_not_called()
+
+    def test_all_false_sources_merge_with_exact_name_survivor(self) -> None:
+        """Zero canonical candidates with sources: when EVERY source has
+        canonical exactly False the merge proceeds anyway — the invocation
+        acts as the declaration. The survivor is the source whose raw name
+        equals entity_name exactly; the survivor already exists, so it is
+        never created on the fly."""
+        from simple_rag.tools import merge_entity as module
+
+        set_entity_judge(_fake_judge({}))
+        driver = _mock_driver()
+        sources = [
+            {"element_id": "4:s:1", "name": "ALPHA-TASK", "canonical": False},
+            {"element_id": "4:s:2", "name": "Alpha Task", "canonical": False},
+        ]
+        with (
+            patch("simple_rag.tools.merge_entity._get_driver", return_value=driver),
+            patch("simple_rag.tools.merge_entity.find_entities_by_identity", return_value=sources),
+            patch("simple_rag.tools.merge_entity.fetch_candidate_pool", return_value=[]),
+            patch("simple_rag.tools.merge_entity.ensure_canonical_entity") as ensure,
+            patch(
+                "simple_rag.tools.merge_entity.merge_nodes",
+                return_value={"sources_deleted": 2, "edges_reattached": 1},
+            ) as merge,
+            patch("simple_rag.tools.merge_entity._aliases_of", return_value=["ALPHA-TASK"]),
+        ):
+            result = _run(module.merge_entity(entity_name="Alpha Task", node_type="Task"))
+
+        assert result["status"] == "merged"
+        assert result["target"] == {"name": "Alpha Task", "node_type": "Task"}
+        merge.assert_called_once()
+        survivor_type, survivor_name, passed_identities, _rel_types = merge.call_args.args
+        assert survivor_name == "Alpha Task"
+        assert survivor_type == "Task"
+        assert passed_identities == [normalize_name("Alpha Task")]
+        ensure.assert_not_called()
+
+    def test_all_false_sources_merge_falls_back_to_first_source(self) -> None:
+        """No source raw-name-matches entity_name exactly: the survivor is
+        the deterministic first-found source (sources[0])."""
+        from simple_rag.tools import merge_entity as module
+
+        set_entity_judge(_fake_judge({}))
+        driver = _mock_driver()
+        sources = [
+            {"element_id": "4:s:1", "name": "Alpha-Task", "canonical": False},
+            {"element_id": "4:s:2", "name": "alpha   task", "canonical": False},
+        ]
+        with (
+            patch("simple_rag.tools.merge_entity._get_driver", return_value=driver),
+            patch("simple_rag.tools.merge_entity.find_entities_by_identity", return_value=sources),
+            patch("simple_rag.tools.merge_entity.fetch_candidate_pool", return_value=[]),
+            patch("simple_rag.tools.merge_entity.ensure_canonical_entity") as ensure,
+            patch(
+                "simple_rag.tools.merge_entity.merge_nodes",
+                return_value={"sources_deleted": 2, "edges_reattached": 0},
+            ) as merge,
+            patch("simple_rag.tools.merge_entity._aliases_of", return_value=[]),
+        ):
+            result = _run(module.merge_entity(entity_name="Alpha Task", node_type="Task"))
+
+        assert result["status"] == "merged"
+        assert result["target"] == {"name": "Alpha-Task", "node_type": "Task"}
+        ensure.assert_not_called()
+
+    def test_mixed_null_and_false_sources_merge_with_exact_name_survivor(self) -> None:
+        """Nobody has declared anything yet: a mixed false/NULL source
+        group still merges (no source is canonical=true), and the survivor
+        is the source whose raw name equals entity_name exactly."""
+        from simple_rag.tools import merge_entity as module
+
+        set_entity_judge(_fake_judge({}))
+        driver = _mock_driver()
+        sources = [
+            {"element_id": "4:s:1", "name": "Alpha-Task", "canonical": False},
+            {"element_id": "4:s:2", "name": "Alpha Task", "canonical": None},
+        ]
+        with (
+            patch("simple_rag.tools.merge_entity._get_driver", return_value=driver),
+            patch("simple_rag.tools.merge_entity.find_entities_by_identity", return_value=sources),
+            patch("simple_rag.tools.merge_entity.fetch_candidate_pool", return_value=[]),
+            patch("simple_rag.tools.merge_entity.ensure_canonical_entity") as ensure,
+            patch(
+                "simple_rag.tools.merge_entity.merge_nodes",
+                return_value={"sources_deleted": 2, "edges_reattached": 0},
+            ) as merge,
+            patch("simple_rag.tools.merge_entity._aliases_of", return_value=["Alpha-Task"]),
+        ):
+            result = _run(module.merge_entity(entity_name="Alpha Task", node_type="Task"))
+
+        assert result["status"] == "merged"
+        assert result["target"] == {"name": "Alpha Task", "node_type": "Task"}
+        merge.assert_called_once()
+        ensure.assert_not_called()
+
+    def test_all_null_sources_merge_with_exact_name_survivor(self) -> None:
+        """The pipeline shape: freshly ingested sources all carry
+        canonical NULL (the property absent). Nobody has declared
+        anything, so the merge proceeds — the invocation acts as the
+        declaration and the survivor is the exact raw-name match."""
+        from simple_rag.tools import merge_entity as module
+
+        set_entity_judge(_fake_judge({}))
+        driver = _mock_driver()
+        sources = [
+            {"element_id": "4:s:1", "name": "ALPHA-TASK", "canonical": None},
+            {"element_id": "4:s:2", "name": "Alpha Task", "canonical": None},
+        ]
+        with (
+            patch("simple_rag.tools.merge_entity._get_driver", return_value=driver),
+            patch("simple_rag.tools.merge_entity.find_entities_by_identity", return_value=sources),
+            patch("simple_rag.tools.merge_entity.fetch_candidate_pool", return_value=[]),
+            patch("simple_rag.tools.merge_entity.ensure_canonical_entity") as ensure,
+            patch(
+                "simple_rag.tools.merge_entity.merge_nodes",
+                return_value={"sources_deleted": 2, "edges_reattached": 1},
+            ) as merge,
+            patch("simple_rag.tools.merge_entity._aliases_of", return_value=["ALPHA-TASK"]),
+        ):
+            result = _run(module.merge_entity(entity_name="Alpha Task", node_type="Task"))
+
+        assert result["status"] == "merged"
+        assert result["target"] == {"name": "Alpha Task", "node_type": "Task"}
+        merge.assert_called_once()
+        survivor_type, survivor_name, passed_identities, _rel_types = merge.call_args.args
+        assert survivor_name == "Alpha Task"
+        assert survivor_type == "Task"
+        assert passed_identities == [normalize_name("Alpha Task")]
+        ensure.assert_not_called()
 
     def test_multiple_canonical_candidates_refuse(self) -> None:
         """Two canonical candidates: ambiguous, so refuse."""
@@ -419,7 +550,12 @@ class TestMergeEntityRefusal:
         """A canonical candidate under a different Node Type never becomes
         the automatic target: the tool refuses (with the candidate reported
         cross-label) instead of silently merging by raw name and spawning a
-        same-named node of the wrong type (review finding, stories 12-14)."""
+        same-named node of the wrong type (review finding, stories 12-14).
+
+        The source is the survivor's own identity, so the cascade folds no
+        source (the survivor never folds itself) and the false-merge guard
+        refuses — the cross-label candidate is reported, never used as a
+        target."""
         from simple_rag.tools import merge_entity as module
 
         set_entity_judge(_fake_judge({0: "same"}))
@@ -431,7 +567,10 @@ class TestMergeEntityRefusal:
             patch("simple_rag.tools.merge_entity.find_entities_by_identity", return_value=sources),
             patch("simple_rag.tools.merge_entity.fetch_candidate_pool", return_value=pool),
             patch("simple_rag.tools.merge_entity.ensure_canonical_entity") as ensure,
-            patch("simple_rag.tools.merge_entity.merge_nodes") as merge,
+            patch(
+                "simple_rag.tools.merge_entity.merge_nodes",
+                return_value={"sources_deleted": 0, "edges_reattached": 0},
+            ) as merge,
         ):
             result = _run(module.merge_entity(entity_name="Alfa", node_type="Task"))
 
@@ -439,7 +578,7 @@ class TestMergeEntityRefusal:
         assert result["candidates"][0]["cross_label"] is True
         assert result["candidates"][0]["canonical"] is True
         ensure.assert_not_called()
-        merge.assert_not_called()
+        merge.assert_called_once()
 
     def test_zero_sources_folded_refuses_not_false_merge(self) -> None:
         """A cascade that folds no sources while sources exist must never

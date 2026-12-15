@@ -396,6 +396,76 @@ class TestMergeEntityIntegration:
         assert _entity_count(graph_driver, "Task", "Alpa Task") == 0
         assert _aliases_of(graph_driver, "Task", "Alpha Task") == ["Alpa Task"]
 
+    async def test_merge_all_false_sources_proceeds_without_declared_canonical(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The live all-false scenario from issue #39: two same-identity
+        sources seeded with canonical: false and no declared canonical
+        anywhere. The merge_entity invocation acts as the declaration —
+        the survivor is the exact raw-name match of entity_name ('Alpha
+        Task', not the 'ALPHA-TASK' variant), the cascade stamps it
+        canonical, folds the variant, reattaches its edge, and records the
+        absorbed name in aliases."""
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (task:__Entity__:Task {name: 'Alpha Task', canonical: false})
+                CREATE (variant:__Entity__:Task {name: 'ALPHA-TASK', canonical: false})
+                CREATE (ms:__Entity__:Milestone {name: 'Beta Milestone'})
+                CREATE (variant)-[:CONTAINS]->(ms)
+                """
+            )
+        set_entity_judge(_fake_judge(set(), verdict="different"))
+
+        result = await merge_entity(entity_name="Alpha Task", node_type="Task")
+
+        assert result["status"] == "merged", result
+        assert result["target"] == {"name": "Alpha Task", "node_type": "Task"}
+        assert _entity_count(graph_driver, "Task", "ALPHA-TASK") == 0
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run("MATCH (e:__Entity__:Task) RETURN count(*) AS c").single()
+        assert int(record["c"]) == 1
+        assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
+        assert _aliases_of(graph_driver, "Task", "Alpha Task") == ["ALPHA-TASK"]
+        assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
+
+    async def test_merge_all_undeclared_sources_proceeds_without_declared_canonical(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """The pipeline shape from issue #39: a freshly-added document's
+        entities carry NO canonical property at all (NULL), so nobody has
+        declared anything. The merge_entity invocation acts as the
+        declaration — the survivor is the exact raw-name match of
+        entity_name ('Alpha Task', not the 'ALPHA-TASK' variant), the
+        cascade stamps it canonical, folds the variant, reattaches its
+        edge, and records the absorbed name in aliases."""
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (task:__Entity__:Task {name: 'Alpha Task'})
+                CREATE (variant:__Entity__:Task {name: 'ALPHA-TASK'})
+                CREATE (ms:__Entity__:Milestone {name: 'Beta Milestone'})
+                CREATE (variant)-[:CONTAINS]->(ms)
+                """
+            )
+        set_entity_judge(_fake_judge(set(), verdict="different"))
+
+        result = await merge_entity(entity_name="Alpha Task", node_type="Task")
+
+        assert result["status"] == "merged", result
+        assert result["target"] == {"name": "Alpha Task", "node_type": "Task"}
+        assert _entity_count(graph_driver, "Task", "ALPHA-TASK") == 0
+        with graph_driver.session(database="neo4j") as session:
+            record = session.run("MATCH (e:__Entity__:Task) RETURN count(*) AS c").single()
+        assert int(record["c"]) == 1
+        assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
+        assert _aliases_of(graph_driver, "Task", "Alpha Task") == ["ALPHA-TASK"]
+        assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
+
     async def test_merge_refuses_on_ambiguity(
         self, graph_driver: Any, ensure_indexes_on_server_graph: None
     ) -> None:
