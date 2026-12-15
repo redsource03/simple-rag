@@ -1,12 +1,15 @@
-"""upsert_entity MCP tool — declare or refine one canonical Entity.
+"""upsert_entity MCP tool — declare or refine one Entity.
 
 Creates or updates exactly one Entity node for a (Node Type, name) identity,
-stamped with the boolean ``canonical`` property, and optionally reports
-likely duplicate variants for human curation. The name is normalized for
-lookup (lowercase, trim, punctuation/whitespace collapsed), so "FaceBook"
-and "facebook" resolve to the same canonical node: the update path matches
-every node with the identity and never creates a second one. The stored
-name is the caller's raw string on create and is never rewritten on update.
+stamped with the boolean ``canonical`` property (settable per call: the
+default ``canonical=true`` keeps the documented "declare canonical" flow;
+``canonical=false`` seeds plain variant nodes and un-stamps a mistaken
+declaration), and optionally reports likely duplicate variants for human
+curation. The name is normalized for lookup (lowercase, trim,
+punctuation/whitespace collapsed), so "FaceBook" and "facebook" resolve to
+the same canonical node: the update path matches every node with the
+identity and never creates a second one. The stored name is the caller's raw
+string on create and is never rewritten on update.
 
 Duplicate detection is deterministic (a Cypher candidate pool) plus one
 LLM judgment call per invocation, and it NEVER writes to the graph: the
@@ -41,9 +44,9 @@ WHERE e.name IS NOT NULL
 WITH collect(e) AS matches
 WITH matches, CASE WHEN size(matches) = 0 THEN null ELSE matches[0] END AS entity
 FOREACH (ignored IN CASE WHEN entity IS NULL THEN [1] ELSE [] END |
-    CREATE (:__Entity__:{node_type} {{name: $name, canonical: true, description: $description}}))
+    CREATE (:__Entity__:{node_type} {{name: $name, canonical: $canonical, description: $description}}))
 FOREACH (node IN matches |
-    SET node.canonical = true,
+    SET node.canonical = $canonical,
         node.description = CASE WHEN $description IS NULL THEN node.description
                                 ELSE $description END)
 """
@@ -82,17 +85,25 @@ async def upsert_entity(
     name: str,
     description: Optional[str] = None,
     check_duplicates: bool = True,
+    canonical: bool = True,
 ) -> dict[str, Any]:
-    """Create or update exactly one canonical Entity for a (Node Type, name) identity.
+    """Create or update exactly one Entity for a (Node Type, name) identity.
 
     The node carries the schema Node Type label plus the library's
     ``__Entity__`` marker label and is matched on the **normalized** name
     (lowercase, trim, punctuation/whitespace collapsed), so "FaceBook" and
     "facebook" resolve to the same canonical node — an update never spawns
-    a second node. Every node with the identity is stamped ``canonical=true``
-    and — when a description is supplied — updated with it (curation can
-    refine descriptions over time); an existing node's stored name is never
-    rewritten, and a missing node is created with the caller's raw name.
+    a second node. Every node with the identity is stamped with the
+    ``canonical`` flag and — when a description is supplied — updated with
+    it (curation can refine descriptions over time); an existing node's
+    stored name is never rewritten, and a missing node is created with the
+    caller's raw name.
+
+    ``canonical`` (default ``true``, backward compatible) decides the flag:
+    ``true`` stamps every matching node canonical; ``false`` creates the
+    node WITHOUT the canonical stamp (seeding plain variant nodes) and
+    un-stamps an existing node (a mistaken declaration is recoverable
+    without delete_entity).
 
     When ``check_duplicates`` is true (the default), the deterministic Cypher
     candidate pool (same-normalized matches plus fuzzy near-misses,
@@ -109,6 +120,8 @@ async def upsert_entity(
             already exists.
         check_duplicates: When true, run the duplicate-candidate check and
             return the judgment report.
+        canonical: When true (default), stamp the canonical flag; when
+            false, create the node unflagged or clear an existing flag.
 
     Returns:
         On success:
@@ -116,7 +129,7 @@ async def upsert_entity(
                 "status": "success",
                 "node_type": str,
                 "name": str,
-                "canonical": true,
+                "canonical": bool,
                 "possible_duplicates": [
                     {"name": str, "node_type": str, "cross_label": bool,
                      "exact_normalized_match": bool, "canonical": bool | None,
@@ -147,6 +160,7 @@ async def upsert_entity(
                 name=name,
                 normalized_name=normalized,
                 description=description,
+                canonical=canonical,
                 timeout=write_transaction_timeout(),
             )
 
@@ -157,19 +171,21 @@ async def upsert_entity(
             )
 
         logger.info(
-            "upsert_entity: canonical entity %s:%r upserted (%d possible duplicates)",
+            "upsert_entity: entity %s:%r upserted (canonical=%s, %d possible duplicates)",
             node_type,
             name,
+            canonical,
             len(possible_duplicates),
         )
+        stamp = "Canonical" if canonical else "Plain"
         return {
             "status": "success",
             "node_type": node_type,
             "name": name,
-            "canonical": True,
+            "canonical": canonical,
             "possible_duplicates": possible_duplicates,
             "message": (
-                f"Canonical entity {node_type}:{name!r} upserted."
+                f"{stamp} entity {node_type}:{name!r} upserted."
                 + (
                     " possible_duplicates is a report only — nothing was merged."
                     if check_duplicates

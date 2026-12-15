@@ -29,9 +29,10 @@ they share:
 
 Schema changes are additive: a boolean ``canonical`` property and a
 list-of-strings ``aliases`` property on Entity nodes. Both are written only
-by the curation tools — the survivor of a merge is stamped canonical, and
-aliases are appended only by merge_entity as curation provenance.
-Pipeline-created entities stay unflagged (canonical is null).
+by the curation tools — ``upsert_entity`` sets or clears the canonical flag
+(``canonical`` parameter, default true), the survivor of a merge is stamped
+canonical, and aliases are appended only by merge_entity as curation
+provenance. Pipeline-created entities stay unflagged (canonical is null).
 """
 
 import json

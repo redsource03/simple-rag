@@ -93,9 +93,13 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
     """Merge variant duplicates of an entity into its canonical survivor.
 
     The entity name is normalized for lookup; every node with the
-    (Node Type, normalized name) identity is a merge source. A deterministic
-    Cypher candidate pool (fuzzy-similar entities elsewhere in the graph) is
-    judged by one LLM call and reported alongside the outcome.
+    (Node Type, normalized name) identity is a merge source. The deterministic
+    Cypher candidate pool goes to one LLM judgment call UNFILTERED — every
+    candidate is judged, and each report entry is flagged
+    ``is_merge_source`` when it shares the merge's normalized identity — so
+    the curator sees exactly which nodes the merge folds and how the judge
+    rated each candidate. The judge only produces reports; target resolution
+    stays deterministic (the canonical flag decides).
 
     Target resolution:
 
@@ -141,7 +145,8 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
                 "node_type": str,
                 "candidates": [
                     {"name": str, "node_type": str, "cross_label": bool,
-                     "exact_normalized_match": bool, "canonical": bool | None,
+                     "exact_normalized_match": bool, "is_merge_source": bool,
+                     "canonical": bool | None,
                      "verdict": "same"|"different"|"unsure", "reason": str}
                 ],
                 "message": str,
@@ -163,21 +168,36 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
             )
         sources = find_entities_by_identity(node_type, normalized)
         source_names = {source["name"] for source in sources}
+        # The cascade speaks the identity model: sources are matched by
+        # normalized name, so variant spellings that differ beyond case
+        # ("Alpha-Task" vs "alpha   task") fold into the survivor.
+        source_identities = {normalized}
 
-        candidates = [
-            candidate
-            for candidate in fetch_candidate_pool(normalized)
-            if candidate["name"] not in source_names
-        ]
+        # The judge sees the FULL pool, unfiltered (identity matches flagged
+        # via exact_normalized_match, not excluded) — merging against a
+        # string filter starves the refusal report exactly when judgment is
+        # most needed. Report-only: it never triggers an automatic merge.
+        candidates = fetch_candidate_pool(normalized)
         judgments = await run_duplicate_judgment(
             candidates, curated_name=entity_name, node_type=node_type
         )
+        judgments = [
+            {**entry, "is_merge_source": entry["exact_normalized_match"]} for entry in judgments
+        ]
 
         canonical_sources = [source for source in sources if source["canonical"] is True]
+        # Deterministic resolution (the judge never triggers a merge):
+        # canonical pool candidates are only eligible when they don't share
+        # the merge identity — an exact-normalized-match candidate is a
+        # merge source the cascade deletes before the survivor could ever
+        # be looked up, so counting it would fabricate a refusal. Only
+        # near-miss pool candidates (a different identity) are eligible.
         canonical_candidates = [
             entry
             for entry in judgments
-            if entry.get("canonical") is True and entry["node_type"] == node_type
+            if entry.get("canonical") is True
+            and entry["node_type"] == node_type
+            and not entry["exact_normalized_match"]
         ]
         canonical_count = len(canonical_sources) + len(canonical_candidates)
 
@@ -194,7 +214,7 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
             result = merge_nodes(
                 survivor_type,
                 survivor_name,
-                sorted(source_names),
+                sorted(source_identities),
                 _reattach_relationship_types(),
             )
             if result["sources_deleted"] == 0 and source_names:
@@ -210,8 +230,9 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
                     "node_type": node_type,
                     "candidates": judgments,
                     "message": (
-                        "The merge cascade folded no source nodes (the survivor "
-                        "and sources do not share the identity in the graph); "
+                        "The merge cascade folded no source nodes: the merge's "
+                        "normalized identity matched no source nodes in the "
+                        "graph (nothing to do, or the graph is inconsistent); "
                         "nothing was changed. Review the candidate report and "
                         "re-invoke merge_entity explicitly."
                     ),
