@@ -27,9 +27,7 @@ from simple_rag.tools.curation import (
 
 logger = logging.getLogger(__name__)
 
-_SOURCE_MATCH = (
-    f"{_cypher_normalized_name('source.name')} IN $source_names AND source <> target"
-)
+_SOURCE_MATCH = f"{_cypher_normalized_name('source.name')} IN $source_names AND source <> target"
 
 _REATTACH_OUTGOING_TEMPLATE = """
 MATCH (target:__Entity__:{target_label})
