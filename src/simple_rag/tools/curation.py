@@ -35,6 +35,7 @@ canonical, and aliases are appended only by merge_entity as curation
 provenance. Pipeline-created entities stay unflagged (canonical is null).
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -75,6 +76,41 @@ def write_transaction_timeout() -> float:
             _DEFAULT_WRITE_TX_TIMEOUT,
         )
         return _DEFAULT_WRITE_TX_TIMEOUT
+    return value
+
+
+_DEFAULT_JUDGE_TIMEOUT = 120.0
+
+
+def judge_timeout() -> float:
+    """Duplicate-judgment LLM call timeout in seconds (env-configurable, > 0).
+
+    The factory LLM has no timeout of its own (the pipeline's Ollama build
+    is created with ``timeout=None``), so a wedged endpoint would otherwise
+    block the curation call indefinitely. An expired timeout degrades the
+    judgment to ``judge_status="error"`` like any other judge failure —
+    never a hang, never a fabricated verdict.
+    """
+    raw = os.getenv("SIMPLE_RAG_JUDGE_TIMEOUT", "").strip()
+    if not raw:
+        return _DEFAULT_JUDGE_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(
+            "invalid SIMPLE_RAG_JUDGE_TIMEOUT=%r; using the default of %.0f seconds",
+            raw,
+            _DEFAULT_JUDGE_TIMEOUT,
+        )
+        return _DEFAULT_JUDGE_TIMEOUT
+    if value <= 0:
+        logger.warning(
+            "SIMPLE_RAG_JUDGE_TIMEOUT must be positive (got %r); "
+            "using the default of %.0f seconds",
+            raw,
+            _DEFAULT_JUDGE_TIMEOUT,
+        )
+        return _DEFAULT_JUDGE_TIMEOUT
     return value
 
 
@@ -259,7 +295,7 @@ async def _default_judge(candidates: list[dict[str, Any]], curated_name: str) ->
     )
     try:
         llm = _get_llm()
-        response = await llm.ainvoke(prompt)
+        response = await asyncio.wait_for(llm.ainvoke(prompt), timeout=judge_timeout())
         payload = json.loads(response.content)
         judgments = [
             {

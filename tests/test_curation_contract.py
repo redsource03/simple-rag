@@ -722,6 +722,64 @@ class TestWriteTransactionTimeout:
         assert session.run.call_args.kwargs["timeout"] == 42.0
 
 
+class TestJudgeTimeout:
+    """The default judge's LLM call is bounded by SIMPLE_RAG_JUDGE_TIMEOUT:
+    the factory LLM has no timeout of its own, so a wedged endpoint would
+    otherwise hang the curation call. A timeout degrades to unsure verdicts
+    like any other judge failure — never a hang, never a fabricated verdict.
+    """
+
+    def test_default_timeout_is_positive(self) -> None:
+        from simple_rag.tools.curation import judge_timeout
+
+        assert judge_timeout() > 0
+
+    def test_env_timeout_is_used_and_invalid_values_fall_back(self, monkeypatch) -> None:
+        from simple_rag.tools.curation import judge_timeout
+
+        monkeypatch.setenv("SIMPLE_RAG_JUDGE_TIMEOUT", "42.5")
+        assert judge_timeout() == 42.5
+        for bad in ("", "  ", "not-a-number", "0", "-3"):
+            monkeypatch.setenv("SIMPLE_RAG_JUDGE_TIMEOUT", bad)
+            assert judge_timeout() > 0
+
+    def test_hung_llm_call_degrades_to_unsure_not_a_hang(self) -> None:
+        """A judge call that never returns must time out and still produce a
+        shaped report (all candidates unsure), so merge_entity refuses on
+        report instead of blocking the MCP call forever."""
+        from simple_rag.tools import curation
+
+        llm = MagicMock()
+
+        async def never_returns(_prompt):
+            await asyncio.Event().wait()
+
+        llm.ainvoke = never_returns
+
+        candidates = [
+            {
+                "name": "FB",
+                "element_id": "4:e:1",
+                "node_type": "Organization",
+                "canonical": None,
+                "exact_normalized_match": True,
+            }
+        ]
+
+        async def run() -> list[dict[str, Any]]:
+            with (
+                patch.object(curation, "_get_llm", return_value=llm),
+                patch.object(curation, "judge_timeout", return_value=0.01),
+            ):
+                return await curation.run_duplicate_judgment(
+                    candidates, curated_name="FB", node_type="Organization"
+                )
+
+        report = _run(run())
+        assert len(report) == 1
+        assert report[0]["verdict"] == "unsure"
+
+
 class TestAddDocumentGraphDelta:
     def test_delta_lists_entities_and_typed_edges(self) -> None:
         """The success response carries the document's entities and typed
