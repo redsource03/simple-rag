@@ -169,10 +169,6 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
         sources = find_entities_by_identity(node_type, normalized)
         source_names = {source["name"] for source in sources}
 
-        # The judge sees the FULL pool, unfiltered (identity matches flagged
-        # via exact_normalized_match, not excluded) — filtering would starve
-        # the refusal report exactly when judgment is most needed. Report-only:
-        # it never triggers an automatic merge.
         candidates = fetch_candidate_pool(normalized)
         judgments = await run_duplicate_judgment(
             candidates, curated_name=entity_name, node_type=node_type
@@ -182,11 +178,6 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
         ]
 
         canonical_sources = [source for source in sources if source["canonical"] is True]
-        # Deterministic resolution (the judge never triggers a merge):
-        # a canonical pool candidate is eligible only when it doesn't share
-        # the merge identity — an exact-normalized-match candidate is a
-        # merge source the cascade deletes before the survivor could ever
-        # be looked up, so counting it would fabricate a refusal.
         canonical_candidates = [
             entry
             for entry in judgments
@@ -209,10 +200,6 @@ async def merge_entity(entity_name: str, node_type: str) -> dict[str, Any]:
             result = merge_nodes(
                 survivor_type,
                 survivor_name,
-                # merge_nodes matches sources by the shared normalized-name
-                # identity expression, so passing the merge's own normalized
-                # name folds every variant spelling of the identity — beyond
-                # case included — into the survivor.
                 [normalized],
                 _reattach_relationship_types(),
             )

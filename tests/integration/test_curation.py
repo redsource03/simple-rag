@@ -551,8 +551,6 @@ class TestMergeEntityIntegration:
         assert _canonical_of(graph_driver, "Task", "Alpha Task") is True
         aliases = set(_aliases_of(graph_driver, "Task", "Alpha Task"))
         assert {"Alpha-Task", "alpha   task"} <= aliases
-        # The source's CONTAINS edge is reattached; the survivor's
-        # duplicate edge to the same endpoint wins (conflict dropped).
         assert _edge_count(graph_driver, "Alpha Task", "CONTAINS", "Beta Milestone") == 1
 
     async def test_merge_explicit_call_folds_beyond_case_variants(
