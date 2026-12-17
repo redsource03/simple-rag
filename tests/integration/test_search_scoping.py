@@ -8,11 +8,6 @@ from neo4j_graphrag.embeddings.base import Embedder
 
 pytestmark = pytest.mark.integration
 
-_VOCAB = {
-    "node_types": ["Task", "Milestone", "Risk"],
-    "relationship_types": ["CONTAINS", "DEPENDS_ON"],
-}
-
 
 def _index_dimension() -> int:
     """The chunk_index vector width the startup indexes are built with."""
@@ -52,19 +47,12 @@ class _StubEmbedder(Embedder):
 
 @pytest.fixture
 def stubbed_search(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Patch the search tool's embedder factory and vocabulary resolver."""
-    from simple_rag.graph.query_generator import SchemaVocabulary
-
+    """Patch the search tool's embedder factory (the container has no real
+    embedding model). The generated query is schema-independent, so there is
+    no vocabulary to resolve."""
     monkeypatch.setattr(
         "simple_rag.tools.search._get_query_embedder",
         lambda: _StubEmbedder(),
-    )
-    monkeypatch.setattr(
-        "simple_rag.tools.search._resolve_vocabulary",
-        lambda datasource_id: SchemaVocabulary(
-            node_types=_VOCAB["node_types"],
-            relationship_types=_VOCAB["relationship_types"],
-        ),
     )
 
 

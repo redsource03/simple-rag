@@ -9,8 +9,10 @@ broken draft YAML fails at the point of use with an actionable message
 instead of silently vanishing from discovery or blowing up mid-ingestion.
 
 Domain: personal knowledge management — schemas are the user's vocabulary.
-Predefined YAML is the source of truth. The LLM (ADK agent) picks the
-datasource_id; it never invents schemas.
+Predefined YAML, optionally extended per call (see schema_extension), is the
+source of truth. The LLM (ADK agent) picks the datasource_id and may add to it
+through a validated Schema Extension; the loader itself only ever returns the
+base schemas.
 """
 
 import logging

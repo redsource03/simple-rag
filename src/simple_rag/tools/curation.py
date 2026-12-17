@@ -22,8 +22,9 @@ they share:
   injected as a callable so unit tests can substitute a deterministic fake;
   production wiring uses the existing LLM factory (rate limiter included).
   The judge only produces reports — it never writes to the graph.
-- ``validate_schema_vocabulary`` — the Schema check upsert_relationship
-  enforces before writing an edge.
+- ``validate_schema_vocabulary`` — the check upsert_relationship enforces
+  before writing an edge: a type must be in the base Schema or already used
+  in the graph.
 - ``validate_identifier`` — the Cypher-identifier guard for labels and
   relationship types interpolated into queries.
 
@@ -195,26 +196,70 @@ def validate_identifier(token: str, kind: str) -> str:
     return token
 
 
+def _node_type_in_graph(node_type: str) -> bool:
+    """True when at least one Entity node carries *node_type* as a label."""
+    validate_identifier(node_type, "node_type")
+    driver = _get_driver()
+    with driver.session(database=Neo4jConfig.from_env().database) as session:
+        return session.run(f"MATCH (n:__Entity__:{node_type}) RETURN 1 LIMIT 1").single() is not None
+
+
+def _relationship_type_in_graph(relationship_type: str) -> bool:
+    """True when at least one edge between Entity nodes has *relationship_type*."""
+    validate_identifier(relationship_type, "relationship_type")
+    driver = _get_driver()
+    with driver.session(database=Neo4jConfig.from_env().database) as session:
+        record = session.run(
+            f"MATCH (:__Entity__)-[r:{relationship_type}]->(:__Entity__) RETURN 1 LIMIT 1"
+        ).single()
+        return record is not None
+
+
+def graph_relationship_types() -> list[str]:
+    """Every relationship type token in the graph, scaffold types excluded.
+
+    Used by merge_entity so edges of types that entered through a Schema
+    Extension are reattached rather than dropped with the merged source.
+    """
+    driver = _get_driver()
+    with driver.session(database=Neo4jConfig.from_env().database) as session:
+        rows = list(session.run("CALL db.relationshipTypes() YIELD relationshipType"))
+    return [
+        row["relationshipType"]
+        for row in rows
+        if row["relationshipType"] not in SCAFFOLD_RELATIONSHIP_TYPES
+        and _IDENTIFIER_PATTERN.fullmatch(row["relationshipType"])
+    ]
+
+
 def validate_schema_vocabulary(datasource_id: str, node_type: str, relationship_type: str) -> None:
-    """Validate a Node Type / relationship type pair against a loaded Schema.
+    """Validate a Node Type / relationship type pair for curation.
+
+    A type is accepted when it is declared in the base Schema for
+    *datasource_id* or is already used in the graph (so types that entered
+    through a Schema Extension can be curated). A type used nowhere is
+    rejected, which catches typos.
 
     Raises:
-        ValueError: If the schema is unknown or either token is not declared
-            in it.
+        ValueError: If the schema is unknown or either token is neither
+            declared in it nor already used in the graph.
     """
     schema = load_schema(datasource_id)
     if schema is None:
         raise ValueError(f"Schema '{datasource_id}' not found; cannot validate curation target.")
-    if node_type not in schema["node_types"]:
+    if node_type not in schema["node_types"] and not _node_type_in_graph(node_type):
         raise ValueError(
-            f"Node type '{node_type}' is not declared in schema '{datasource_id}'. "
-            f"Declared node types: {sorted(schema['node_types'])}."
+            f"Node type '{node_type}' is not declared in schema '{datasource_id}' "
+            f"and is not used in the graph. Declared node types: "
+            f"{sorted(schema['node_types'])}."
         )
-    if relationship_type not in schema["relationship_types"]:
+    if relationship_type not in schema["relationship_types"] and not _relationship_type_in_graph(
+        relationship_type
+    ):
         raise ValueError(
             f"Relationship type '{relationship_type}' is not declared in schema "
-            f"'{datasource_id}'. Declared relationship types: "
-            f"{sorted(schema['relationship_types'])}."
+            f"'{datasource_id}' and is not used in the graph. Declared relationship "
+            f"types: {sorted(schema['relationship_types'])}."
         )
 
 

@@ -199,17 +199,9 @@ class TestSearchSurfacesDocumentId:
                 "CREATE (chunk)-[:FROM_DOCUMENT]->(doc)"
             )
 
-        from simple_rag.graph.query_generator import (
-            SchemaVocabulary,
-            generate_retrieval_query,
-        )
+        from simple_rag.graph.query_generator import generate_retrieval_query
 
-        retrieval_query = generate_retrieval_query(
-            schema_vocabulary=SchemaVocabulary(
-                node_types=["Task", "Milestone"],
-                relationship_types=["CONTAINS", "DEPENDS_ON"],
-            )
-        )
+        retrieval_query = generate_retrieval_query()
         base_query = (
             "MATCH (node:Chunk) WITH node, 1.0 AS score " "ORDER BY score DESC LIMIT $top_k"
         )
@@ -220,6 +212,8 @@ class TestSearchSurfacesDocumentId:
                     top_k=10,
                     datasource_id=None,
                     min_score=None,
+                    entity_types=None,
+                    neighbor_types=None,
                     result_limit=20,
                 )
             )

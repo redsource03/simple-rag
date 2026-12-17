@@ -1,13 +1,15 @@
-"""search MCP tool — semantic vector search with per-schema graph traversal.
+"""search MCP tool — hybrid search with schema-independent graph traversal.
 
-Uses VectorCypherRetriever to find relevant chunks, then the per-schema
-query generator (simple_rag.graph.query_generator) builds a retrieval query
-from the selected schema's vocabulary targeting the graph shape the
-ingestion pipeline actually writes:
+Uses the retrievers to find relevant chunks, then the query generator
+(simple_rag.graph.query_generator) builds a retrieval query targeting the
+graph shape the ingestion pipeline actually writes:
 
     (Chunk)-[:FROM_DOCUMENT]->(Document)
-    (Entity, schema-typed)-[:FROM_CHUNK]->(Chunk)
-    (Entity)-[:{schema relationship types}*1..max_hops]-(neighbor)
+    (Entity)-[:FROM_CHUNK]->(Chunk)
+    (Entity)-[any non-scaffold type *1..max_hops]-(neighbor Entity)
+
+The query does not depend on any schema vocabulary, so entities and
+relationships of extended types are retrievable.
 """
 
 import logging
@@ -20,17 +22,11 @@ from neo4j_graphrag.retrievers import HybridCypherRetriever, VectorCypherRetriev
 from neo4j_graphrag.types import RetrieverResultItem
 
 from simple_rag.graph.driver import _get_driver
-from simple_rag.graph.query_generator import (
-    SchemaVocabulary,
-    effective_max_hops,
-    generate_retrieval_query,
-)
+from simple_rag.graph.query_generator import effective_max_hops, generate_retrieval_query
 from simple_rag.llm.factory import _get_query_embedder
-from simple_rag.schema_loader import load_schema
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_SCHEMA_ID = "default"
 _DEFAULT_CHUNK_INDEX_NAME = "chunk_index"
 _DEFAULT_CHUNK_FULLTEXT_INDEX_NAME = "chunk_fulltext"
 
@@ -52,31 +48,6 @@ def set_mcp_server(server: FastMCP) -> None:
     global _mcp_server
     _mcp_server = server
     server.tool(annotations={"readOnlyHint": True})(search)
-
-
-def _resolve_vocabulary(datasource_id: Optional[str]) -> SchemaVocabulary:
-    """Load the schema vocabulary for *datasource_id*, falling back to default.
-
-    Args:
-        datasource_id: Optional datasource schema identifier.
-
-    Returns:
-        The SchemaVocabulary for the resolved schema.
-
-    Raises:
-        ValueError: If the resolved schema (or the default fallback) cannot
-            be loaded or is invalid.
-    """
-    schema_id = datasource_id or _DEFAULT_SCHEMA_ID
-    schema = load_schema(schema_id)
-    if schema is None:
-        raise ValueError(
-            f"Schema '{schema_id}' not found or invalid; cannot generate a retrieval query."
-        )
-    return SchemaVocabulary(
-        node_types=list(schema["node_types"]),
-        relationship_types=list(schema["relationship_types"]),
-    )
 
 
 def _escape_lucene(text: str) -> str:
@@ -122,18 +93,17 @@ async def search(
 
     Finds the most relevant text chunks for a natural language query, then
     traverses the parent Document, the entities attached to each matched
-    chunk, and neighboring entities via the selected schema's relationship
-    types up to ``max_hops``. The retrieval query is generated at request time
-    from the schema's vocabulary, so search behavior follows schema changes
-    automatically. Each result is one chunk with its document provenance and
+    chunk, and neighboring entities via any non-scaffold relationship type up
+    to ``max_hops``. Each result is one chunk with its document provenance and
     the entities found in it, including each entity's neighbors.
 
     Args:
         query: Natural language question or search query.
         datasource_id: Optional datasource schema identifier used to scope the
-            search. Chunks whose parent Document carries no ``datasource_id``
-            (legacy documents) always match, so scoping never hides them.
-            Absent means no datasource scoping and the default schema.
+            search; it only scopes documents and no longer selects a
+            vocabulary. Chunks whose parent Document carries no
+            ``datasource_id`` (legacy documents) always match, so scoping
+            never hides them. Absent means no datasource scoping.
         max_hops: Number of relationship hops to traverse from the anchor
             entities (default: 2, clamped to [1, 4]).
         top_k: Number of initial text chunks to retrieve via vector similarity
@@ -141,13 +111,14 @@ async def search(
             over-fetches, because datasource filtering happens after the
             top-k, so fewer than ``top_k`` chunks may survive.
         limit: Maximum number of chunks to return (default: 20).
-        entity_types: Optional list of schema node types restricting the
-            anchor entities attached to the matched chunk (e.g.,
-            ["Task", "Risk"]). Neighbors are not filtered by this. Unknown
-            values match nothing.
-        neighbor_types: Optional list of schema node types restricting the
-            neighbors reached from the anchor entities. Defaults to all schema
-            node types. Unknown values match nothing.
+        entity_types: Optional list of node labels restricting the anchor
+            entities attached to the matched chunk (e.g., ["Task", "Risk"]).
+            Neighbors are not filtered by this. Not checked against any
+            schema: unknown labels match nothing.
+        neighbor_types: Optional list of node labels restricting the
+            neighbors reached from the anchor entities. Defaults to all
+            entities. Not checked against any schema: unknown labels match
+            nothing.
         min_score: Optional minimum score; chunks scoring below it are
             dropped (default: no threshold). In ``hybrid`` mode the score is
             the fused vector and keyword score, which is on a different scale
@@ -238,12 +209,8 @@ async def search(
         driver = _get_driver()
         embedder = _get_query_embedder()
 
-        vocabulary = _resolve_vocabulary(datasource_id)
         retrieval_query = generate_retrieval_query(
-            schema_vocabulary=vocabulary,
             max_hops=max_hops,
-            entity_types=entity_types,
-            neighbor_types=neighbor_types,
             include_evidence=neighbor_evidence,
         )
 
@@ -252,6 +219,8 @@ async def search(
         query_params = {
             "datasource_id": datasource_id,
             "min_score": min_score,
+            "entity_types": list(entity_types) if entity_types else None,
+            "neighbor_types": list(neighbor_types) if neighbor_types else None,
             "result_limit": min(limit, top_k),
         }
 

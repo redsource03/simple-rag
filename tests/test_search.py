@@ -2,18 +2,17 @@
 
 Seam 1 (existing): the search tool boundary. The retriever(s), driver, and
 embedder are mocked; the Cypher query handed to the retriever constructor is
-inspected to verify per-schema generation flows through.
+inspected to verify generation flows through.
 
 Covers:
   - Success path with mocked retriever
-  - Per-schema query generation (schema vocabulary reaches the retriever)
+  - Schema-independent query generation (write shape, label filters bound as
+    query params)
   - max_hops clamping (1, 2, 4, 5→4)
-  - Default schema fallback when datasource_id is absent
   - Retriever constructor signature contract (positional-arg dependency)
   - Result formatting (_format_chunk_result record → RetrieverResultItem)
   - Datasource over-fetch and query_params plumbing (datasource_id, min_score,
-    result_limit)
-  - neighbor_types forwarding to the query generator
+    entity_types, neighbor_types, result_limit)
   - Error handling (structured error dict)
   - Search modes (hybrid default, vector, alpha fusion, fallback, validation)
 """
@@ -271,35 +270,11 @@ class TestSearchSuccess:
 
 
 # ---------------------------------------------------------------------------
-# Per-schema query generation
+# Schema-independent query generation
 # ---------------------------------------------------------------------------
 
 
-class TestPerSchemaQueryGeneration:
-    def test_datasource_schema_vocabulary_reaches_retriever(self) -> None:
-        """Searching tech-architecture produces a query with that schema's vocabulary."""
-        _, _, mock_class = _search(query="test", datasource_id="tech-architecture")
-
-        query = _retriever_query(mock_class)
-        assert "DEPENDS_ON|PROXIES_TO|EXPOSES|CONSUMES|CONTAINS|IMPLEMENTS" in query
-        assert "System|Component|Interface|Dependency|Service|Module" in query
-
-    def test_project_plan_vocabulary_differs_from_tech_architecture(self) -> None:
-        """Searching project-plan produces a different query than tech-architecture."""
-        _, _, mock_class = _search(query="test", datasource_id="project-plan")
-
-        query = _retriever_query(mock_class)
-        assert "CONTAINS|DEPENDS_ON|PRODUCES|ASSIGNED_TO|THREATENS|CONSTRAINT_ON" in query
-        assert "DEPENDS_ON|PROXIES_TO" not in query
-
-    def test_absent_datasource_id_falls_back_to_default_schema(self) -> None:
-        """No datasource_id still generates a query via the default schema."""
-        _, _, mock_class = _search(query="test")
-
-        query = _retriever_query(mock_class)
-        assert "IS_A|PART_OF|MENTIONS_TOPIC|RELATES_TO" in query
-        assert "Concept" in query
-
+class TestSchemaIndependentQueryGeneration:
     def test_query_targets_pipeline_write_shape(self) -> None:
         """The generated query uses the shapes the ingestion pipeline writes."""
         _, _, mock_class = _search(query="test", datasource_id="tech-architecture")
@@ -309,25 +284,6 @@ class TestPerSchemaQueryGeneration:
         assert "FROM_CHUNK" in query
         assert "Document" in query
 
-    def test_entity_types_filter_narrows_generated_query(self) -> None:
-        """entity_types filter is applied to the generated query's entity labels."""
-        _, _, mock_class = _search(
-            query="test", datasource_id="project-plan", entity_types=["Risk"]
-        )
-
-        query = _retriever_query(mock_class)
-        assert "Risk" in query
-
-    def test_neighbor_types_forwarded_to_query_generator(self) -> None:
-        """neighbor_types is handed to generate_retrieval_query unchanged."""
-        with patch(
-            "simple_rag.tools.search.generate_retrieval_query",
-            return_value="MATCH RETURN 1 AS chunk_text",
-        ) as mock_generate:
-            _search(query="test", neighbor_types=["Risk", "Task"])
-
-        assert mock_generate.call_args.kwargs["neighbor_types"] == ["Risk", "Task"]
-
     def test_query_has_no_legacy_community_shapes(self) -> None:
         """The generated query contains no Community/legacy traversal."""
         _, _, mock_class = _search(query="test", datasource_id="tech-architecture")
@@ -335,6 +291,50 @@ class TestPerSchemaQueryGeneration:
         query = _retriever_query(mock_class)
         for legacy in ("Community", "PART_OF", "HAS_ENTITY", "IN_COMMUNITY", "RELATES_TO"):
             assert legacy not in query
+
+    def test_datasource_does_not_change_generated_query(self) -> None:
+        """The query is schema-independent: datasource scoping is a query
+        param, not a vocabulary — the query text is identical with or
+        without a datasource_id."""
+        _, _, mock_none = _search(query="test")
+        _, _, mock_scoped = _search(query="test", datasource_id="tech-architecture")
+
+        assert _retriever_query(mock_none) == _retriever_query(mock_scoped)
+
+    def test_entity_and_neighbor_types_reach_query_params_not_query_text(
+        self,
+    ) -> None:
+        """entity_types / neighbor_types are handed to the retriever as
+        query_params (bound parameters), never interpolated into the query."""
+        result, mock_retriever, mock_class = _search(
+            query="test",
+            entity_types=["Risk", "Task"],
+            neighbor_types=["Milestone"],
+        )
+
+        query_params = mock_retriever.search.call_args.kwargs["query_params"]
+        assert query_params["entity_types"] == ["Risk", "Task"]
+        assert query_params["neighbor_types"] == ["Milestone"]
+        query = _retriever_query(mock_class)
+        assert "Risk" not in query
+        assert "Milestone" not in query
+        assert result["filters"]["entity_types"] == ["Risk", "Task"]
+        assert result["filters"]["neighbor_types"] == ["Milestone"]
+
+    def test_unknown_label_does_not_error(self) -> None:
+        """Labels are never validated against any schema: an unknown entity
+        and neighbor label flow through as query params and the search
+        succeeds."""
+        result, mock_retriever, _ = _search(
+            query="test",
+            entity_types=["NoSuchLabel"],
+            neighbor_types=["AlsoNotARealLabel"],
+        )
+
+        assert result["status"] == "success"
+        query_params = mock_retriever.search.call_args.kwargs["query_params"]
+        assert query_params["entity_types"] == ["NoSuchLabel"]
+        assert query_params["neighbor_types"] == ["AlsoNotARealLabel"]
 
 
 # ---------------------------------------------------------------------------
@@ -420,6 +420,21 @@ class TestSearchPlumbing:
         assert query_params["datasource_id"] == "project-plan"
         assert query_params["min_score"] == 0.42
         assert query_params["result_limit"] == 3
+
+    def test_query_params_always_carry_the_full_contract(self) -> None:
+        """query_params always carries datasource_id, min_score, entity_types,
+        neighbor_types and result_limit — label filters default to None when
+        absent."""
+        _, mock_retriever, _ = _search(query="test", top_k=10, limit=3)
+
+        query_params = mock_retriever.search.call_args.kwargs["query_params"]
+        assert query_params == {
+            "datasource_id": None,
+            "min_score": None,
+            "entity_types": None,
+            "neighbor_types": None,
+            "result_limit": 3,
+        }
 
     def test_result_limit_is_min_of_limit_and_top_k(self) -> None:
         """result_limit never exceeds top_k, since at most top_k chunks exist."""
@@ -522,15 +537,6 @@ class TestSearchError:
         assert "Neo4j timeout" in result["error"]
         assert result["results"] == []
         assert result["total_count"] == 0
-
-    def test_invalid_datasource_id_returns_structured_error(self) -> None:
-        """An unknown datasource_id yields the structured error dict."""
-        result, _, _ = _search(query="test", datasource_id="does-not-exist")
-
-        assert result["status"] == "error"
-        assert result["results"] == []
-        assert result["total_count"] == 0
-        assert "does-not-exist" in result["error"]
 
     def test_search_failure_is_logged_with_request_context(
         self, caplog: pytest.LogCaptureFixture

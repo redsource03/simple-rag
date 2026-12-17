@@ -17,18 +17,21 @@ from typing import Any
 import pytest
 from neo4j_graphrag.retrievers import VectorCypherRetriever
 from simple_rag.graph import driver as driver_module
-from simple_rag.graph.query_generator import (
-    SchemaVocabulary,
-    generate_retrieval_query,
-)
+from simple_rag.graph.query_generator import generate_retrieval_query
 
 pytestmark = pytest.mark.integration
 
-# Vocabulary matching the seeded Write Shape graph in conftest.seed_write_shape.
-_SEED_VOCABULARY = SchemaVocabulary(
-    node_types=["Task", "Milestone"],
-    relationship_types=["CONTAINS", "DEPENDS_ON"],
-)
+# Query params bound by the search tool when running the generated query
+# against the seeded Write Shape graph in conftest.seed_write_shape. No
+# label filters: neighbors are unfiltered, so the Milestone neighbor is
+# reported through any non-scaffold relationship.
+_SEED_QUERY_PARAMS: dict[str, Any] = {
+    "datasource_id": None,
+    "min_score": None,
+    "entity_types": None,
+    "neighbor_types": None,
+    "result_limit": 20,
+}
 
 # The four bundled schemas declare these Node Types in their 'indexes' keys
 # (default: Concept, project-plan: Project, research-paper: Paper,
@@ -155,7 +158,7 @@ class TestGeneratedQueryAgainstSeededGraph:
         mirroring what the vector-search base query produces; the generated
         tail is appended exactly as the production retriever does.
         """
-        retrieval_query = generate_retrieval_query(schema_vocabulary=_SEED_VOCABULARY)
+        retrieval_query = generate_retrieval_query()
 
         # Minimal base query: bind the single seeded chunk as `node` with a
         # score, mirroring what db.index.vector.queryNodes produces.
@@ -168,9 +171,7 @@ class TestGeneratedQueryAgainstSeededGraph:
             result = session.run(
                 composed,
                 top_k=1,
-                datasource_id=None,
-                min_score=None,
-                result_limit=20,
+                **_SEED_QUERY_PARAMS,
             )
             records = list(result)
 
@@ -189,7 +190,7 @@ class TestGeneratedQueryAgainstSeededGraph:
         assert entity["type"] == "Task"
         assert entity["description"] == seed_write_shape["task_description"]
 
-        # Typed neighbors: only schema node types, reached via CONTAINS.
+        # Typed neighbors: any non-scaffold relationship, unfiltered.
         connections = entity["connections"]
         connection_names = {c["name"] for c in connections}
         connection_types = {c["type"] for c in connections}
@@ -210,6 +211,6 @@ class TestGeneratedQueryAgainstSeededGraph:
         retriever = VectorCypherRetriever(
             driver=graph_driver,
             index_name="chunk_index",
-            retrieval_query=generate_retrieval_query(schema_vocabulary=_SEED_VOCABULARY),
+            retrieval_query=generate_retrieval_query(),
         )
         assert retriever.retrieval_query.strip().endswith("LIMIT $result_limit")
