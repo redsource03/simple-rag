@@ -23,7 +23,7 @@
 #                             Default: sonnet
 #
 # Environment overrides:
-#   PERMISSION_MODE   claude --permission-mode value (default: acceptEdits)
+#   PERMISSION_MODE   claude --permission-mode value (default: auto)
 #   POLL              seconds between status checks (default: 10)
 #   MAX_RUN           give up on a single run after this many seconds (default: 5400)
 #
@@ -43,7 +43,7 @@ Usage: claude_orchestrate.sh [flags]
   --model=NAME                 Model for `claude --model` (default: sonnet).
   -h, --help                   Show this help.
 
-Env: PERMISSION_MODE (acceptEdits), POLL (10), MAX_RUN (5400)
+Env: PERMISSION_MODE (auto), POLL (10), MAX_RUN (5400)
 
 Examples:
   ./scripts/claude_orchestrate.sh --interval=1m --base_branch=main --integration_branch=feature/issue-42
@@ -83,7 +83,7 @@ INTERVAL="5m"
 BASE_BRANCH="main"
 INTEGRATION_BRANCH="feature/issue-<n>"
 MODEL="sonnet"
-PERMISSION_MODE="${PERMISSION_MODE:-acceptEdits}"
+PERMISSION_MODE="${PERMISSION_MODE:-auto}"
 POLL="${POLL:-10}"
 MAX_RUN="${MAX_RUN:-5400}"
 
@@ -152,8 +152,10 @@ while true; do
             waited=$((waited + POLL))
             STATE=$(claude agents --json --all 2>/dev/null |
                     jq -r --arg id "$ID" '.[] | select(.id==$id) | .state // .status' | head -1)
-            # state "done" = finished its turn; empty = session gone
-            case "$STATE" in done|"") break ;; esac
+            # done = finished its turn; blocked = idle awaiting input (nobody
+            # answers in this loop, so it will never progress); stopped/empty =
+            # session gone. All end the run so the next cycle can start.
+            case "$STATE" in done|blocked|stopped|"") break ;; esac
         done
         claude stop "$ID" >/dev/null 2>&1
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] $NAME finished (state: ${STATE:-gone}); stopped"
