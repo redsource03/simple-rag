@@ -15,6 +15,8 @@ No driver, no I/O: parameters in, query text out.
 
 import logging
 
+from simple_rag.schema_extension import SCAFFOLD_RELATIONSHIP_TYPES
+
 logger = logging.getLogger(__name__)
 
 # Write-shape constants the pipeline (neo4j-graphrag 1.24.0 lexical graph)
@@ -23,8 +25,6 @@ logger = logging.getLogger(__name__)
 # through it.
 _NODE_TO_CHUNK_RELATIONSHIP_TYPE = "FROM_CHUNK"
 
-# Wiring edges of the lexical graph; never reported as entity neighbors.
-SCAFFOLD_RELATIONSHIP_TYPES = ("FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK")
 
 MIN_HOPS = 1
 MAX_HOPS = 4
@@ -99,7 +99,7 @@ def generate_retrieval_query(
         The retrieval_query string for VectorCypherRetriever.
     """
     safe_hops = effective_max_hops(max_hops)
-    scaffold_list = ", ".join(f"'{t}'" for t in SCAFFOLD_RELATIONSHIP_TYPES)
+    scaffold_list = ", ".join(f"'{t}'" for t in sorted(SCAFFOLD_RELATIONSHIP_TYPES))
 
     if include_evidence:
         evidence_step = f"""WITH node, score, doc, e, neighbor, hops,

@@ -115,3 +115,32 @@ def test_pruned_report_ignores_scaffold_edges() -> None:
     report = _build_pruned_report(_stats(["Risk"], [("FROM_CHUNK", "INVALID_START_OR_END_NODE")]))
     assert report["relationships"] == 0
     assert report["relationship_types"] == []
+
+
+import pytest
+
+
+@pytest.mark.parametrize(
+    "ext",
+    [
+        {"node_types": ["Document"]},
+        {"node_types": ["Chunk"]},
+        {"node_types": ["__Entity__"]},
+        {"node_types": ["__KGBuilder__"]},
+        {"relationship_types": ["FROM_DOCUMENT"], "patterns": [["Person", "FROM_DOCUMENT", "Person"]]},
+        {"relationship_types": ["FROM_CHUNK"], "patterns": [["Person", "FROM_CHUNK", "Person"]]},
+        {"relationship_types": ["NEXT_CHUNK"], "patterns": [["Person", "NEXT_CHUNK", "Person"]]},
+    ],
+)
+def test_reserved_and_scaffold_names_reject_before_ingest(ext: dict[str, Any]) -> None:
+    out, factory = _run(ext)
+    assert out["status"] == "error"
+    factory.assert_not_called()
+
+
+def test_response_pruned_report_capped_at_ten() -> None:
+    big = _stats([f"T{i:02d}" for i in range(15)], [(f"R{i:02d}", "NOT_IN_SCHEMA") for i in range(15)])
+    with patch("simple_rag.tools.add_document._read_pruned", return_value=_build_pruned_report(big)):
+        out, _ = _run(None)
+    assert len(out["pruned"]["node_types"]) == 10
+    assert len(out["pruned"]["relationship_types"]) == 10

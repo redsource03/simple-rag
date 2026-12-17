@@ -94,7 +94,7 @@ class TestScaffoldExclusion:
         query = generate_retrieval_query()
         exclusion = query.split("type(r) IN [")[1].split("]")[0]
         listed = [t.strip().strip("'") for t in exclusion.split(",")]
-        assert listed == ["FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK"]
+        assert listed == ["FROM_CHUNK", "FROM_DOCUMENT", "NEXT_CHUNK"]
 
 
 class TestLabelFilterParameters:

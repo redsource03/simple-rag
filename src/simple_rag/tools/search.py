@@ -219,8 +219,8 @@ async def search(
         query_params = {
             "datasource_id": datasource_id,
             "min_score": min_score,
-            "entity_types": list(entity_types) if entity_types else None,
-            "neighbor_types": list(neighbor_types) if neighbor_types else None,
+            "entity_types": list(entity_types) if entity_types is not None else None,
+            "neighbor_types": list(neighbor_types) if neighbor_types is not None else None,
             "result_limit": min(limit, top_k),
         }
 

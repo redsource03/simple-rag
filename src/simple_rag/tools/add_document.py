@@ -26,7 +26,7 @@ from fastmcp import FastMCP
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.graph.pipeline import _get_kg_pipeline
-from simple_rag.schema_extension import merge_schema_extension
+from simple_rag.schema_extension import SCAFFOLD_RELATIONSHIP_TYPES, merge_schema_extension
 from simple_rag.schema_loader import build_pipeline_config
 from simple_rag.tools.curation import write_transaction_timeout
 
@@ -48,7 +48,6 @@ _mcp_server: Optional[FastMCP] = None
 # tests/test_add_document_contract.py, which fail loudly on upgrade drift.
 _EXTRACTOR_COMPONENT = "extractor"
 _LEXICAL_NODE_LABELS = frozenset({"Document", "Chunk"})
-_LEXICAL_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK"})
 
 _CHUNK_LABEL = "Chunk"
 _DOCUMENT_LABEL = "Document"
@@ -336,7 +335,7 @@ def _count_extraction(
             1
             for rel in rels
             if (rel.get("type") if isinstance(rel, dict) else None)
-            not in _LEXICAL_RELATIONSHIP_TYPES
+            not in SCAFFOLD_RELATIONSHIP_TYPES
         )
     except Exception:
         # Count reporting must never fail the tool; an unreachable store
@@ -375,7 +374,7 @@ def _build_pruned_report(stats: Any) -> dict[str, Any]:
     rels = [
         item
         for item in (stats or {}).get("pruned_relationships") or []
-        if item.get("label") not in _LEXICAL_RELATIONSHIP_TYPES
+        if item.get("label") not in SCAFFOLD_RELATIONSHIP_TYPES
     ]
     node_counts: dict[str, int] = {}
     for item in nodes:
@@ -384,10 +383,7 @@ def _build_pruned_report(stats: Any) -> dict[str, Any]:
             node_counts[label] = node_counts.get(label, 0) + 1
     rel_counts: dict[str, int] = {}
     for item in rels:
-        if str(item.get("pruned_reason")) in (
-            _ENDPOINT_PRUNED_REASON,
-            f"PruningReason.{_ENDPOINT_PRUNED_REASON}",
-        ):
+        if str(item.get("pruned_reason")).rsplit(".", 1)[-1] == _ENDPOINT_PRUNED_REASON:
             continue
         rel_type = item.get("label")
         if rel_type:

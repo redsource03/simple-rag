@@ -46,11 +46,15 @@ from typing import Any, Awaitable, Callable, Optional
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.llm.factory import _get_llm
+from simple_rag.schema_extension import (
+    ENTITY_MARKER_LABEL,
+    IDENTIFIER_PATTERN,
+    SCAFFOLD_RELATIONSHIP_TYPES,
+)
 from simple_rag.schema_loader import load_schema
 
 logger = logging.getLogger(__name__)
 
-ENTITY_MARKER_LABEL = "__Entity__"
 
 _DEFAULT_WRITE_TX_TIMEOUT = 300.0
 
@@ -114,10 +118,6 @@ def judge_timeout() -> float:
         return _DEFAULT_JUDGE_TIMEOUT
     return value
 
-
-_IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
-
-SCAFFOLD_RELATIONSHIP_TYPES = ("FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK")
 
 EntityJudge = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
@@ -188,7 +188,7 @@ def validate_identifier(token: str, kind: str) -> str:
     Raises:
         ValueError: If the token is not a valid Cypher identifier.
     """
-    if not _IDENTIFIER_PATTERN.fullmatch(token):
+    if not IDENTIFIER_PATTERN.fullmatch(token):
         raise ValueError(
             f"Invalid {kind} {token!r}: not a valid Cypher identifier "
             "(letters, digits, underscore; must not start with '__')."
@@ -229,7 +229,7 @@ def graph_relationship_types() -> list[str]:
         row["relationshipType"]
         for row in rows
         if row["relationshipType"] not in SCAFFOLD_RELATIONSHIP_TYPES
-        and _IDENTIFIER_PATTERN.fullmatch(row["relationshipType"])
+        and IDENTIFIER_PATTERN.fullmatch(row["relationshipType"])
     ]
 
 

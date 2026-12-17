@@ -40,7 +40,7 @@ class TestNeighborTraversal:
         query = generate_retrieval_query()
         assert (
             "none(r IN relationships(path) WHERE type(r) IN "
-            "['FROM_DOCUMENT', 'FROM_CHUNK', 'NEXT_CHUNK'])" in query
+            "['FROM_CHUNK', 'FROM_DOCUMENT', 'NEXT_CHUNK'])" in query
         )
 
     def test_neighbor_label_filter_is_a_parameter(self) -> None:

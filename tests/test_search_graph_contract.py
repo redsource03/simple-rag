@@ -23,12 +23,15 @@ from neo4j_graphrag.components.types import (
     DEFAULT_CHUNK_NODE_LABEL,
     DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE,
     DEFAULT_DOCUMENT_NODE_LABEL,
+    DEFAULT_NEXT_CHUNK_RELATIONSHIP_TYPE,
     DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE,
 )
 from neo4j_graphrag.schema import BASE_ENTITY_LABEL
-from simple_rag.graph.query_generator import (
+from simple_rag.graph.query_generator import generate_retrieval_query
+from simple_rag.schema_extension import (
+    ENTITY_MARKER_LABEL,
+    RESERVED_LABELS,
     SCAFFOLD_RELATIONSHIP_TYPES,
-    generate_retrieval_query,
 )
 
 
@@ -49,6 +52,16 @@ class TestWriteShapeConstants:
         assert DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE == "FROM_DOCUMENT"
         assert DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE == "FROM_CHUNK"
         assert BASE_ENTITY_LABEL == "__Entity__"
+
+    def test_shared_scaffold_and_reserved_constants_match_library(self) -> None:
+        """The single shared scaffold set and reserved labels track the library."""
+        assert SCAFFOLD_RELATIONSHIP_TYPES == {
+            DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE,
+            DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE,
+            DEFAULT_NEXT_CHUNK_RELATIONSHIP_TYPE,
+        }
+        assert ENTITY_MARKER_LABEL == BASE_ENTITY_LABEL
+        assert {DEFAULT_DOCUMENT_NODE_LABEL, DEFAULT_CHUNK_NODE_LABEL, BASE_ENTITY_LABEL} <= RESERVED_LABELS
 
 
 class TestGeneratedQueryTargetsWriteShape:
@@ -150,7 +163,7 @@ class TestNeighborTraversal:
         """Neighbors are reached through any relationship type except the
         lexical-graph scaffold types (the wiring edges never reported as
         entity neighbors)."""
-        scaffold_list = ", ".join(f"'{t}'" for t in SCAFFOLD_RELATIONSHIP_TYPES)
+        scaffold_list = ", ".join(f"'{t}'" for t in sorted(SCAFFOLD_RELATIONSHIP_TYPES))
         assert (
             "none(r IN relationships(path) WHERE type(r) IN ["
             f"{scaffold_list}])" in generated_query

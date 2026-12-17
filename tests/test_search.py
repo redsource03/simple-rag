@@ -321,6 +321,15 @@ class TestSchemaIndependentQueryGeneration:
         assert result["filters"]["entity_types"] == ["Risk", "Task"]
         assert result["filters"]["neighbor_types"] == ["Milestone"]
 
+    def test_empty_filter_lists_match_nothing_not_everything(self) -> None:
+        """An empty list is passed through as [] (matches nothing); only
+        None means no filter, so filters never widen silently."""
+        _, mock_retriever, _ = _search(query="test", entity_types=[], neighbor_types=[])
+
+        query_params = mock_retriever.search.call_args.kwargs["query_params"]
+        assert query_params["entity_types"] == []
+        assert query_params["neighbor_types"] == []
+
     def test_unknown_label_does_not_error(self) -> None:
         """Labels are never validated against any schema: an unknown entity
         and neighbor label flow through as query params and the search

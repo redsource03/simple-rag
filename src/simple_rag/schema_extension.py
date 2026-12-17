@@ -15,11 +15,12 @@ MAX_NODE_TYPES = 10
 MAX_RELATIONSHIP_TYPES = 10
 MAX_PATTERNS = 20
 
-RESERVED_LABELS = frozenset({"Document", "Chunk", "__Entity__", "__KGBuilder__"})
+ENTITY_MARKER_LABEL = "__Entity__"
+RESERVED_LABELS = frozenset({"Document", "Chunk", ENTITY_MARKER_LABEL, "__KGBuilder__"})
 SCAFFOLD_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK"})
 
 _ALLOWED_KEYS = frozenset({"node_types", "relationship_types", "patterns"})
-_IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
+IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
 
 
 class SchemaExtensionError(ValueError):
@@ -38,7 +39,7 @@ def _names(extension: Mapping[str, Any], key: str, kind: str) -> list[str]:
         raise _fail(f"'{key}' must be a list of strings.")
     names: list[str] = []
     for entry in raw:
-        if not isinstance(entry, str) or not _IDENTIFIER_PATTERN.fullmatch(entry):
+        if not isinstance(entry, str) or not IDENTIFIER_PATTERN.fullmatch(entry):
             raise _fail(
                 f"{kind} {entry!r} is not a valid identifier (letters, digits, "
                 "underscore; must not start with '__')."
