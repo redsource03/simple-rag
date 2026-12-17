@@ -99,10 +99,11 @@ async def upsert_relationship(
         datasource_id: The schema identifier whose vocabulary governs the
             edge (e.g. ``"project-plan"``).
         from_name: The source entity's name.
-        from_type: The source entity's Node Type (must be in the Schema).
+        from_type: The source entity's Node Type (in the base Schema or already used in the graph).
         to_name: The target entity's name.
-        to_type: The target entity's Node Type (must be in the Schema).
-        relationship_type: The edge's relationship type (must be in the Schema).
+        to_type: The target entity's Node Type (in the base Schema or already used in the graph).
+        relationship_type: The edge's relationship type (in the base Schema or already used
+            in the graph).
 
     Returns:
         On success:

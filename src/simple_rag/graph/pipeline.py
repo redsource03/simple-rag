@@ -4,7 +4,7 @@ Creates ``SimpleKGPipeline`` instances using the schema loader,
 LLM factory, and graph driver.
 """
 
-from typing import Optional
+from typing import Any, Optional
 
 from neo4j_graphrag.components.text_splitters.fixed_size_splitter import FixedSizeSplitter
 from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
@@ -22,6 +22,7 @@ def _get_kg_pipeline(
     chunk_size: Optional[int] = None,
     chunk_overlap: Optional[int] = None,
     document_title: Optional[str] = None,
+    schema_config: Optional[dict[str, Any]] = None,
 ) -> SimpleKGPipeline:
     """Create a ``SimpleKGPipeline`` for the given datasource_id.
 
@@ -34,6 +35,9 @@ def _get_kg_pipeline(
             splitter it is prepended, together with the heading path, to each
             chunk's text for embedding only; stored and displayed chunk text
             stays clean.
+        schema_config: Optional effective pipeline schema (base schema merged
+            with a validated Schema Extension). Defaults to the base schema
+            for ``datasource_id``.
 
     Returns:
         A configured ``SimpleKGPipeline`` instance.
@@ -45,7 +49,8 @@ def _get_kg_pipeline(
     size = chunk_size if chunk_size is not None else chunking.chunk_size
     overlap = chunk_overlap if chunk_overlap is not None else chunking.chunk_overlap
 
-    schema_config = build_pipeline_config(datasource_id)
+    if schema_config is None:
+        schema_config = build_pipeline_config(datasource_id)
 
     # Get LLM and embedder from factory
     llm = _get_llm()

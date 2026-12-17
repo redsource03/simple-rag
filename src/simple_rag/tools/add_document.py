@@ -16,15 +16,27 @@ reports them in the success response as ``failed_chunks``, so callers can
 tell a clean ingest from a partial one.
 """
 
+import json
 import logging
 import uuid
+from collections import Counter
 from typing import Any, Iterable, Optional
 
 from fastmcp import FastMCP
-
+from neo4j_graphrag.components.graph_pruning import PruningReason
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.graph.pipeline import _get_kg_pipeline
+from simple_rag.graph.scaffold import (
+    ENTITY_MARKER_LABEL,
+    FROM_CHUNK_RELATIONSHIP_TYPE,
+    LEXICAL_NODE_LABELS,
+    SCAFFOLD_CYPHER_LIST,
+    SCAFFOLD_RELATIONSHIP_TYPES,
+    node_type_label_cypher,
+)
+from simple_rag.schema_extension import merge_schema_extension
+from simple_rag.schema_loader import build_pipeline_config
 from simple_rag.tools.curation import write_transaction_timeout
 
 logger = logging.getLogger(__name__)
@@ -44,8 +56,6 @@ _mcp_server: Optional[FastMCP] = None
 # mirroring is pinned by contract tests in
 # tests/test_add_document_contract.py, which fail loudly on upgrade drift.
 _EXTRACTOR_COMPONENT = "extractor"
-_LEXICAL_NODE_LABELS = frozenset({"Document", "Chunk"})
-_LEXICAL_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK"})
 
 _CHUNK_LABEL = "Chunk"
 _DOCUMENT_LABEL = "Document"
@@ -54,35 +64,39 @@ _CHUNK_INDEX_PROPERTY = "index"
 
 _TEXT_PREVIEW_LIMIT = 200
 
-_DETECTION_QUERY = """
-MATCH (d:Document {document_id: $document_id})<-[:FROM_DOCUMENT]-(c:Chunk)
+_DETECTION_QUERY = f"""
+MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)
 RETURN c.index AS chunk_index,
        c.text AS chunk_text,
-       count { (c)<-[:FROM_CHUNK]-() } AS inbound_entity_edges
+       count {{ (c)<-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]-() }} AS inbound_entity_edges
 ORDER BY chunk_index
 """
 
-_DELTA_QUERY = """
-MATCH (d:Document {document_id: $document_id})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:FROM_CHUNK]-(e:__Entity__)
+_DELTA_QUERY = f"""
+MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]-(e:{ENTITY_MARKER_LABEL})
 WITH collect(DISTINCT e) AS entities
 UNWIND entities AS entity
 WITH entities, entity
 OPTIONAL MATCH (entity)-[r]->(other)
 WHERE other IN entities
   AND other <> entity
-  AND NOT type(r) IN ['FROM_DOCUMENT', 'FROM_CHUNK', 'NEXT_CHUNK']
+  AND NOT type(r) IN [{SCAFFOLD_CYPHER_LIST}]
 RETURN DISTINCT elementId(entity) AS entity_element_id,
        entity.name AS entity_name,
-       [l IN labels(entity) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0] AS entity_node_type,
+       {node_type_label_cypher('entity')} AS entity_node_type,
        elementId(r) AS edge_element_id,
        type(r) AS edge_type,
        entity.name AS from_name,
-       [l IN labels(entity) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0] AS from_node_type,
+       {node_type_label_cypher('entity')} AS from_node_type,
        other.name AS to_name,
-       [l IN labels(other) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0] AS to_node_type
+       {node_type_label_cypher('other')} AS to_node_type
 """
 
 _STRIP_BUILDER_CHUNK_SIZE = 5000
+
+_PRUNER_COMPONENT = "pruner"
+_PRUNED_TOP_N = 10
+_ENDPOINT_PRUNED_REASON = PruningReason.INVALID_START_OR_END_NODE
 
 
 def _build_graph_delta(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
@@ -321,7 +335,7 @@ def _count_extraction(
         entity_nodes = [
             node
             for node in nodes
-            if (node.get("label") if isinstance(node, dict) else None) not in _LEXICAL_NODE_LABELS
+            if (node.get("label") if isinstance(node, dict) else None) not in LEXICAL_NODE_LABELS
         ]
         entities = len(entity_nodes)
         rels = (extracted or {}).get("relationships") or []
@@ -329,7 +343,7 @@ def _count_extraction(
             1
             for rel in rels
             if (rel.get("type") if isinstance(rel, dict) else None)
-            not in _LEXICAL_RELATIONSHIP_TYPES
+            not in SCAFFOLD_RELATIONSHIP_TYPES
         )
     except Exception:
         # Count reporting must never fail the tool; an unreachable store
@@ -349,12 +363,61 @@ def _count_extraction(
     return {"entities": entities, "relationships": relationships}
 
 
+def _top_counts(counter: dict[str, int]) -> list[dict[str, Any]]:
+    ranked = sorted(counter.items(), key=lambda item: (-item[1], item[0]))
+    return [{"type": name, "count": count} for name, count in ranked[:_PRUNED_TOP_N]]
+
+
+def _is_endpoint_pruned(item: dict[str, Any]) -> bool:
+    return item.get("pruned_reason") == _ENDPOINT_PRUNED_REASON
+
+
+def _build_pruned_report(stats: Any) -> dict[str, Any]:
+    nodes = (stats or {}).get("pruned_nodes") or []
+    rels = [
+        item
+        for item in (stats or {}).get("pruned_relationships") or []
+        if item.get("label") not in SCAFFOLD_RELATIONSHIP_TYPES
+    ]
+    node_counts = Counter(item["label"] for item in nodes if item.get("label"))
+    rel_counts = Counter(
+        item["label"]
+        for item in rels
+        if item.get("label") and not _is_endpoint_pruned(item)
+    )
+    return {
+        "nodes": len(nodes),
+        "relationships": len(rels),
+        "node_types": _top_counts(node_counts),
+        "relationship_types": _top_counts(rel_counts),
+    }
+
+
+def _read_pruned(pipeline: Any, result: Any, datasource_id: str) -> dict[str, Any]:
+    try:
+        pruner = _extraction_store(pipeline).all().get(f"{result.run_id}:{_PRUNER_COMPONENT}")
+        stats = (pruner or {}).get("pruning_stats")
+        if hasattr(stats, "model_dump"):
+            stats = stats.model_dump(mode="json")
+        return _build_pruned_report(stats)
+    except Exception:
+        logger.warning(
+            "could not read pruning stats from the component store; reporting zeros "
+            "(datasource_id=%r, run_id=%r)",
+            datasource_id,
+            getattr(result, "run_id", None),
+            exc_info=True,
+        )
+        return _build_pruned_report(None)
+
+
 async def add_document(
     datasource_id: str,
     content: str,
     title: str,
     source: Optional[str] = None,
     tags: Optional[list[str]] = None,
+    schema_extension: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Add a document to the knowledge graph via SimpleKGPipeline.
 
@@ -379,6 +442,20 @@ async def add_document(
             Omitted or empty lists leave no tags property on the node
             (documents ingested before this change simply lack it — no
             backfill).
+        schema_extension: Optional additive extension of the ``datasource_id``
+            schema, an object with optional keys ``node_types`` (list of
+            names), ``relationship_types`` (list of names) and ``patterns``
+            (list of ``[source, relationship, target]`` triples). The base
+            schema stays authoritative; redeclaring a base name is harmless.
+            Reserved labels (Document, Chunk, __Entity__, __KGBuilder__),
+            scaffold relationship types (FROM_DOCUMENT, FROM_CHUNK,
+            NEXT_CHUNK), invalid identifiers, undeclared pattern endpoints,
+            new relationship types used in no pattern, and more than 10 node
+            types / 10 relationship types / 20 patterns reject the whole call
+            before anything is ingested. The applied extension is stored on
+            the Document as a JSON string and echoed in the response. Use it
+            when ``pruned`` reports types the base schema lacked: delete the
+            document, then re-ingest with an extension.
 
     Returns:
         On success:
@@ -398,8 +475,17 @@ async def add_document(
                 ],
                 "source": str | None,
                 "tags": list[str],
+                "pruned": {"nodes": int, "relationships": int,
+                           "node_types": [{"type": str, "count": int}],
+                           "relationship_types": [{"type": str, "count": int}]},
+                "schema_extension": dict (only when one was applied),
                 "message": str,
             }
+        ``pruned`` reports what the schema dropped: total pruned nodes and
+        relationships, plus the distinct rejected node and relationship types
+        with counts (top 10 each; relationships dropped only because an
+        endpoint was pruned are not listed as separate causes). Best-effort:
+        a read failure reports zeros.
         ``chunks_total`` is the count of all Chunk nodes for the document
         (0 also covers a failed detection query — see ``_detect_failed_chunks``);
         ``failed_chunks`` lists the chunks whose extraction silently
@@ -431,8 +517,25 @@ async def add_document(
         # metadata merge as a single comma-joined string.
         document_metadata["tags"] = ",".join(tags)
     try:
+        pipeline_kwargs: dict[str, Any] = {"document_title": title}
+        applied_extension: Optional[dict[str, Any]] = None
+        if schema_extension:
+            effective_schema, applied_extension = merge_schema_extension(
+                build_pipeline_config(datasource_id), schema_extension
+            )
+            pipeline_kwargs["schema_config"] = effective_schema
+            document_metadata["schema_extension"] = json.dumps(applied_extension, sort_keys=True)
+            logger.info(
+                "add_document: applying schema extension (datasource_id=%r, document_id=%s, "
+                "node_types=%d, relationship_types=%d, patterns=%d)",
+                datasource_id,
+                document_id,
+                len(applied_extension["node_types"]),
+                len(applied_extension["relationship_types"]),
+                len(applied_extension["patterns"]),
+            )
         # _get_kg_pipeline validates datasource_id via schema_loader internally
-        kg_pipeline = _get_kg_pipeline(datasource_id, document_title=title)
+        kg_pipeline = _get_kg_pipeline(datasource_id, **pipeline_kwargs)
 
         # Run the knowledge graph pipeline on the text. The title travels as
         # document metadata so the library's lexical graph writes it onto the
@@ -450,6 +553,18 @@ async def add_document(
 
         counts = _count_extraction(kg_pipeline, result, datasource_id)
 
+        pruned = _read_pruned(kg_pipeline, result, datasource_id)
+        if pruned["nodes"] or pruned["relationships"]:
+            logger.warning(
+                "add_document: schema pruned %d nodes and %d relationships "
+                "(datasource_id=%r, document_id=%s, extension_applied=%s)",
+                pruned["nodes"],
+                pruned["relationships"],
+                datasource_id,
+                document_id,
+                applied_extension is not None,
+            )
+
         strip_builder_labels()
 
         failed_chunks, chunks_total = _detect_failed_chunks(document_id)
@@ -466,7 +581,7 @@ async def add_document(
                 document_id,
             )
 
-        return {
+        response: dict[str, Any] = {
             "status": "success",
             "document_id": document_id,
             "title": title,
@@ -478,8 +593,12 @@ async def add_document(
             "relationships": graph_delta["edges"],
             "source": source,
             "tags": tags or [],
+            "pruned": pruned,
             "message": "Extracted entities and relationships",
         }
+        if applied_extension is not None:
+            response["schema_extension"] = applied_extension
+        return response
 
     except ValueError as exc:
         logger.error(

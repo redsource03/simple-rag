@@ -15,7 +15,7 @@ src/simple_rag/
 ├── graph/
 │   ├── driver.py        # Neo4j driver singleton + vector index management
 │   ├── pipeline.py      # SimpleKGPipeline factory (schema-aware)
-│   └── query_generator.py  # Schema-vocabulary retrieval query builder
+│   └── query_generator.py  # Schema-independent retrieval query builder
 ├── llm/
 │   ├── factory.py       # Provider-agnostic LLM/embedder factory
 │   └── rate_limiter.py  # RateLimitedOllamaLLM wrapper

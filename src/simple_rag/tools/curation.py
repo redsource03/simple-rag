@@ -22,8 +22,9 @@ they share:
   injected as a callable so unit tests can substitute a deterministic fake;
   production wiring uses the existing LLM factory (rate limiter included).
   The judge only produces reports — it never writes to the graph.
-- ``validate_schema_vocabulary`` — the Schema check upsert_relationship
-  enforces before writing an edge.
+- ``validate_schema_vocabulary`` — the check upsert_relationship enforces
+  before writing an edge: a type must be in the base Schema or already used
+  in the graph.
 - ``validate_identifier`` — the Cypher-identifier guard for labels and
   relationship types interpolated into queries.
 
@@ -45,11 +46,16 @@ from typing import Any, Awaitable, Callable, Optional
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.llm.factory import _get_llm
+from simple_rag.graph.scaffold import (
+    ENTITY_MARKER_LABEL,
+    SCAFFOLD_RELATIONSHIP_TYPES,
+    node_type_label_cypher,
+)
+from simple_rag.schema_extension import IDENTIFIER_PATTERN
 from simple_rag.schema_loader import load_schema
 
 logger = logging.getLogger(__name__)
 
-ENTITY_MARKER_LABEL = "__Entity__"
 
 _DEFAULT_WRITE_TX_TIMEOUT = 300.0
 
@@ -113,10 +119,6 @@ def judge_timeout() -> float:
         return _DEFAULT_JUDGE_TIMEOUT
     return value
 
-
-_IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
-
-SCAFFOLD_RELATIONSHIP_TYPES = ("FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK")
 
 EntityJudge = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
@@ -187,7 +189,7 @@ def validate_identifier(token: str, kind: str) -> str:
     Raises:
         ValueError: If the token is not a valid Cypher identifier.
     """
-    if not _IDENTIFIER_PATTERN.fullmatch(token):
+    if not IDENTIFIER_PATTERN.fullmatch(token):
         raise ValueError(
             f"Invalid {kind} {token!r}: not a valid Cypher identifier "
             "(letters, digits, underscore; must not start with '__')."
@@ -195,36 +197,64 @@ def validate_identifier(token: str, kind: str) -> str:
     return token
 
 
-def validate_schema_vocabulary(datasource_id: str, node_type: str, relationship_type: str) -> None:
-    """Validate a Node Type / relationship type pair against a loaded Schema.
+def _exists_in_graph(cypher: str) -> bool:
+    driver = _get_driver()
+    with driver.session(database=Neo4jConfig.from_env().database) as session:
+        return session.run(cypher).single() is not None
 
-    Raises:
-        ValueError: If the schema is unknown or either token is not declared
-            in it.
-    """
+
+def _node_type_in_graph(node_type: str) -> bool:
+    validate_identifier(node_type, "node_type")
+    return _exists_in_graph(f"MATCH (n:{ENTITY_MARKER_LABEL}:{node_type}) RETURN 1 LIMIT 1")
+
+
+def _relationship_type_in_graph(relationship_type: str) -> bool:
+    validate_identifier(relationship_type, "relationship_type")
+    return _exists_in_graph(
+        f"MATCH (:{ENTITY_MARKER_LABEL})-[r:{relationship_type}]->(:{ENTITY_MARKER_LABEL}) "
+        "RETURN 1 LIMIT 1"
+    )
+
+
+def graph_relationship_types() -> list[str]:
+    driver = _get_driver()
+    with driver.session(database=Neo4jConfig.from_env().database) as session:
+        rows = list(session.run("CALL db.relationshipTypes() YIELD relationshipType"))
+    return [
+        row["relationshipType"]
+        for row in rows
+        if row["relationshipType"] not in SCAFFOLD_RELATIONSHIP_TYPES
+        and IDENTIFIER_PATTERN.fullmatch(row["relationshipType"])
+    ]
+
+
+def validate_schema_vocabulary(datasource_id: str, node_type: str, relationship_type: str) -> None:
     schema = load_schema(datasource_id)
     if schema is None:
         raise ValueError(f"Schema '{datasource_id}' not found; cannot validate curation target.")
-    if node_type not in schema["node_types"]:
+    if node_type not in schema["node_types"] and not _node_type_in_graph(node_type):
         raise ValueError(
-            f"Node type '{node_type}' is not declared in schema '{datasource_id}'. "
-            f"Declared node types: {sorted(schema['node_types'])}."
+            f"Node type '{node_type}' is not declared in schema '{datasource_id}' "
+            f"and is not used in the graph. Declared node types: "
+            f"{sorted(schema['node_types'])}."
         )
-    if relationship_type not in schema["relationship_types"]:
+    if relationship_type not in schema["relationship_types"] and not _relationship_type_in_graph(
+        relationship_type
+    ):
         raise ValueError(
             f"Relationship type '{relationship_type}' is not declared in schema "
-            f"'{datasource_id}'. Declared relationship types: "
-            f"{sorted(schema['relationship_types'])}."
+            f"'{datasource_id}' and is not used in the graph. Declared relationship "
+            f"types: {sorted(schema['relationship_types'])}."
         )
 
 
 _CANDIDATE_POOL_QUERY = f"""
-MATCH (e:__Entity__)
+MATCH (e:{ENTITY_MARKER_LABEL})
 WHERE e.name IS NOT NULL
 WITH e, {_cypher_normalized_name("e.name")} AS norm
 WHERE norm <> ''
 WITH collect({{name: e.name, norm: norm, element_id: elementId(e), canonical: e.canonical,
-              node_type: [l IN labels(e) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0]}}) AS pool,
+              node_type: {node_type_label_cypher('e')}}}) AS pool,
      $normalized_name AS target
 UNWIND pool AS cand
 WITH target, cand,

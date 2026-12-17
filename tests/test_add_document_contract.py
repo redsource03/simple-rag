@@ -44,10 +44,10 @@ from simple_rag.tools.add_document import (
     _DETECTION_QUERY,
     _DOCUMENT_LABEL,
     _EXTRACTOR_COMPONENT,
-    _LEXICAL_NODE_LABELS,
-    _LEXICAL_RELATIONSHIP_TYPES,
     _extraction_store,
 )
+from simple_rag.graph.scaffold import LEXICAL_NODE_LABELS as _LEXICAL_NODE_LABELS
+from simple_rag.graph.scaffold import SCAFFOLD_RELATIONSHIP_TYPES
 
 _DETECTION_QUERY_LABELS = frozenset({_DOCUMENT_LABEL, _CHUNK_LABEL})
 _DETECTION_QUERY_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK"})
@@ -363,7 +363,7 @@ class TestLexicalVocabularyContract:
             DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE,
         )
 
-        assert _LEXICAL_RELATIONSHIP_TYPES == {
+        assert SCAFFOLD_RELATIONSHIP_TYPES == {
             DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE,
             DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE,
             DEFAULT_NEXT_CHUNK_RELATIONSHIP_TYPE,
@@ -381,6 +381,6 @@ class TestLexicalVocabularyContract:
         config = LexicalGraphConfig()
         assert config.document_node_label in _LEXICAL_NODE_LABELS
         assert config.chunk_node_label in _LEXICAL_NODE_LABELS
-        assert config.chunk_to_document_relationship_type in _LEXICAL_RELATIONSHIP_TYPES
-        assert config.next_chunk_relationship_type in _LEXICAL_RELATIONSHIP_TYPES
-        assert config.node_to_chunk_relationship_type in _LEXICAL_RELATIONSHIP_TYPES
+        assert config.chunk_to_document_relationship_type in SCAFFOLD_RELATIONSHIP_TYPES
+        assert config.next_chunk_relationship_type in SCAFFOLD_RELATIONSHIP_TYPES
+        assert config.node_to_chunk_relationship_type in SCAFFOLD_RELATIONSHIP_TYPES

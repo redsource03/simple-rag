@@ -1,18 +1,6 @@
 """Shared fixtures for simple-rag tests.
 
-_VOCABULARY is the canonical small test vocabulary used by both the query
-generator unit tests and the write-shape contract tests — defined once so the
-two suites cannot drift apart.
+The retrieval query is now schema-independent, so no vocabulary fixture is
+shared here; the query generator unit tests call generate_retrieval_query
+directly with its own parameters.
 """
-
-import pytest
-from simple_rag.graph.query_generator import SchemaVocabulary
-
-
-@pytest.fixture
-def vocabulary() -> SchemaVocabulary:
-    """Small two-node-type / two-relationship-type vocabulary."""
-    return SchemaVocabulary(
-        node_types=["Task", "Milestone"],
-        relationship_types=["CONTAINS", "DEPENDS_ON"],
-    )
