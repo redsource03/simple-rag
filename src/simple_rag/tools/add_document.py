@@ -365,10 +365,11 @@ def _build_pruned_report(stats: Any) -> dict[str, Any]:
     """Shape the library's pruning statistics into the response's ``pruned`` section.
 
     Totals cover every dropped node and extracted relationship (scaffold edges
-    such as a pruned entity's FROM_CHUNK are not extraction output and are ignored). The distinct-type lists
-    count nodes by label and relationships by type, but skip relationships
-    dropped only because an endpoint node was pruned (their cause is the
-    node type already reported), each capped at the top ``_PRUNED_TOP_N``.
+    such as a pruned entity's FROM_CHUNK are not extraction output and are
+    ignored). The distinct-type lists count nodes by label and relationships
+    by type, but skip relationships dropped only because an endpoint node was
+    pruned (their cause is the node type already reported), each capped at
+    the top ``_PRUNED_TOP_N``.
     """
     nodes = (stats or {}).get("pruned_nodes") or []
     rels = [
@@ -383,7 +384,10 @@ def _build_pruned_report(stats: Any) -> dict[str, Any]:
             node_counts[label] = node_counts.get(label, 0) + 1
     rel_counts: dict[str, int] = {}
     for item in rels:
-        if str(item.get("pruned_reason")) in (_ENDPOINT_PRUNED_REASON, f"PruningReason.{_ENDPOINT_PRUNED_REASON}"):
+        if str(item.get("pruned_reason")) in (
+            _ENDPOINT_PRUNED_REASON,
+            f"PruningReason.{_ENDPOINT_PRUNED_REASON}",
+        ):
             continue
         rel_type = item.get("label")
         if rel_type:

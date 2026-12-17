@@ -201,7 +201,8 @@ def _node_type_in_graph(node_type: str) -> bool:
     validate_identifier(node_type, "node_type")
     driver = _get_driver()
     with driver.session(database=Neo4jConfig.from_env().database) as session:
-        return session.run(f"MATCH (n:__Entity__:{node_type}) RETURN 1 LIMIT 1").single() is not None
+        record = session.run(f"MATCH (n:__Entity__:{node_type}) RETURN 1 LIMIT 1").single()
+        return record is not None
 
 
 def _relationship_type_in_graph(relationship_type: str) -> bool:
