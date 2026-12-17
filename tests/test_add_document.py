@@ -203,6 +203,7 @@ class TestAddDocumentSuccess:
             document_metadata={
                 "title": "Hello",
                 "document_id": result["document_id"],
+                "datasource_id": "tech-architecture",
             },
         )
 
@@ -384,6 +385,7 @@ class TestTagsPersistence:
             document_metadata={
                 "title": "Hello",
                 "document_id": result["document_id"],
+                "datasource_id": "tech-architecture",
             },
         )
 
@@ -424,6 +426,22 @@ class TestTagsPersistence:
         metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
         assert "source" not in metadata
         assert result["source"] == "https://example.com"
+
+    def test_ingest_persists_datasource_id_in_metadata(self) -> None:
+        """The datasource_id is persisted in the document metadata so the
+        Document node carries it as a directly queryable property."""
+        mock_pipeline, mock_result = _make_mock_pipeline()
+        mock_pipeline.run_async = AsyncMock(return_value=mock_result)
+
+        with _patched_pipeline(mock_pipeline):
+            _run_add_document(
+                datasource_id="tech-architecture",
+                content="content",
+                title="Doc",
+            )
+
+        metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
+        assert metadata["datasource_id"] == "tech-architecture"
 
 
 # ---------------------------------------------------------------------------

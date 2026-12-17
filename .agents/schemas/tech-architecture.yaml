@@ -1,5 +1,14 @@
-# Schema: Technical Architecture
-# Use for: system designs, architecture docs, technical specifications, API contracts
+# Schema: Technical Architecture (extended with compliance vocabulary)
+# Use for: system designs, architecture docs, technical specifications, API contracts,
+# and architecture reviews that track compliance gaps, controls, risks and decisions
+# (for example HIPAA or multi-tenant isolation reviews).
+#
+# The first six node types, relationship types and patterns are the original
+# tech-architecture vocabulary and are unchanged. Everything below the
+# "added" comments is new.
+#
+# Status values (Blocking, Required, Recommended, Verify) are not node types.
+# Put them in the description of the Gap or Requirement entity.
 node_types:
   - System
   - Component
@@ -7,6 +16,22 @@ node_types:
   - Dependency
   - Service
   - Module
+  # added: structure and data
+  - DataStore      # database, bucket, log group, backup vault
+  - Zone           # account, VPC, subnet, service boundary
+  - DataClass      # ePHI, prompts and responses, metadata only
+  - Tenant         # a client whose data the system holds
+  # added: keys and third parties
+  - Key            # KMS customer-managed key, per-client key
+  - Vendor         # third party that may need an agreement (Cloudflare, AWS)
+  - Agreement      # BAA or other contract
+  # added: compliance reasoning
+  - Requirement    # a rule or obligation the system must meet
+  - Gap            # a place where the design does not meet a requirement
+  - Control        # a safeguard that closes a gap or reduces a risk
+  - Risk           # something that can go wrong
+  - Decision       # a choice made or to be made
+  - Option         # one alternative within a decision
 indexes:
   - System
 relationship_types:
@@ -16,13 +41,116 @@ relationship_types:
   - CONSUMES
   - CONTAINS
   - IMPLEMENTS
+  # added: data flow and storage
+  - READS
+  - WRITES
+  - LOGS_TO
+  - TRANSMITS
+  - STORES
+  - AUTHENTICATES_WITH
+  - ISSUES_CREDENTIALS_TO
+  # added: keys and agreements
+  - ENCRYPTED_BY
+  - PROTECTS
+  - ISOLATES
+  - REQUIRES
+  - COVERS
+  # added: compliance reasoning
+  - MITIGATES
+  - CLOSES
+  - SATISFIES
+  - VIOLATES
+  - AFFECTS
+  - THREATENS
+  - ADDRESSES
+  - CHOOSES_BETWEEN
+  - BLOCKS
+  - PRECEDES
 patterns:
+  # original structure
   - [System, DEPENDS_ON, Component]
   - [Component, PROXIES_TO, Interface]
   - [Interface, EXPOSES, Service]
   - [Service, CONSUMES, Interface]
   - [System, CONTAINS, Module]
   - [Module, IMPLEMENTS, Interface]
+
+  # containment and location
+  - [System, CONTAINS, Component]
+  - [System, CONTAINS, Service]
+  - [Component, CONTAINS, Component]
+  - [System, CONTAINS, Zone]
+  - [Zone, CONTAINS, Zone]
+  - [Zone, CONTAINS, Component]
+  - [Zone, CONTAINS, Service]
+  - [Zone, CONTAINS, DataStore]
+  - [Vendor, CONTAINS, Service]
+  - [Vendor, CONTAINS, Component]
+
+  # dependencies and request flow
+  - [Service, DEPENDS_ON, Service]
+  - [Service, DEPENDS_ON, Component]
+  - [Component, DEPENDS_ON, Component]
+  - [Component, DEPENDS_ON, Service]
+  - [Service, PROXIES_TO, Service]
+  - [Component, PROXIES_TO, Service]
+  - [Component, PROXIES_TO, Component]
+  - [Service, AUTHENTICATES_WITH, Service]
+  - [Service, AUTHENTICATES_WITH, Component]
+  - [Component, AUTHENTICATES_WITH, Service]
+  - [Service, ISSUES_CREDENTIALS_TO, Service]
+  - [Component, ISSUES_CREDENTIALS_TO, Service]
+
+  # data flow and storage
+  - [Service, READS, DataStore]
+  - [Service, WRITES, DataStore]
+  - [Component, READS, DataStore]
+  - [Component, WRITES, DataStore]
+  - [Service, LOGS_TO, DataStore]
+  - [Component, LOGS_TO, DataStore]
+  - [Service, TRANSMITS, DataClass]
+  - [Component, TRANSMITS, DataClass]
+  - [DataStore, STORES, DataClass]
+
+  # keys, tenants, agreements
+  - [DataStore, ENCRYPTED_BY, Key]
+  - [Component, ENCRYPTED_BY, Key]
+  - [Key, PROTECTS, DataStore]
+  - [Key, ISOLATES, Tenant]
+  - [Vendor, REQUIRES, Agreement]
+  - [Requirement, REQUIRES, Agreement]
+  - [Agreement, COVERS, Service]
+  - [Agreement, COVERS, Component]
+
+  # compliance reasoning
+  - [Service, IMPLEMENTS, Control]
+  - [Component, IMPLEMENTS, Control]
+  - [Control, PROTECTS, DataStore]
+  - [Control, PROTECTS, Component]
+  - [Control, MITIGATES, Risk]
+  - [Control, CLOSES, Gap]
+  - [Control, SATISFIES, Requirement]
+  - [Gap, VIOLATES, Requirement]
+  - [Gap, AFFECTS, Service]
+  - [Gap, AFFECTS, Component]
+  - [Gap, AFFECTS, DataStore]
+  - [Gap, AFFECTS, Vendor]
+  - [Risk, THREATENS, Service]
+  - [Risk, THREATENS, Component]
+  - [Risk, THREATENS, DataStore]
+  - [Decision, ADDRESSES, Gap]
+  - [Decision, ADDRESSES, Risk]
+  - [Option, ADDRESSES, Risk]
+  - [Decision, CHOOSES_BETWEEN, Option]
+  - [Gap, BLOCKS, System]
+  - [Requirement, PRECEDES, Requirement]
 description: >
-  Schema for technical architecture documents. Models how systems, components,
-  and services relate to each other through dependencies, interfaces, and containment.
+  Schema for technical architecture documents and architecture reviews. Models
+  how systems, components, services and data stores relate through
+  dependencies, request flow, interfaces and containment, plus where data is
+  stored and which keys and agreements protect it. It also models review
+  reasoning: requirements, gaps against them, controls that close the gaps,
+  risks, and decisions with their options. Use it for compliance-oriented
+  architecture work such as HIPAA or multi-tenant isolation reviews. Status
+  labels such as Blocking or Required belong in entity descriptions, not in
+  separate node types.

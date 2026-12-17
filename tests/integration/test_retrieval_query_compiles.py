@@ -53,6 +53,20 @@ class TestRetrievalQueryCompilesOnRealServer:
             # EXPLAIN compiles without executing; no bindings needed.
             session.run("EXPLAIN " + composed)
 
+    def test_generated_tail_with_type_filters_compiles(
+        self, graph_driver: Any, compiled_vocabulary: SchemaVocabulary
+    ) -> None:
+        """The generated tail with entity_types and neighbor_types filters
+        must compile when appended to the procedure-based base query."""
+        tail = generate_retrieval_query(
+            schema_vocabulary=compiled_vocabulary,
+            entity_types=["Task"],
+            neighbor_types=["Milestone"],
+        )
+        composed = NODE_VECTOR_INDEX_QUERY + " " + tail
+        with graph_driver.session(database="neo4j") as session:
+            session.run("EXPLAIN " + composed)
+
     def test_retriever_stores_generated_tail(
         self, graph_driver: Any, compiled_vocabulary: SchemaVocabulary
     ) -> None:
@@ -64,4 +78,4 @@ class TestRetrievalQueryCompilesOnRealServer:
             index_name="chunk_index",
             retrieval_query=generate_retrieval_query(schema_vocabulary=compiled_vocabulary),
         )
-        assert retriever.retrieval_query.strip().endswith("LIMIT $limit")
+        assert retriever.retrieval_query.strip().endswith("LIMIT $result_limit")

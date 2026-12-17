@@ -33,6 +33,8 @@ _NODE_TO_CHUNK_RELATIONSHIP_TYPE = "FROM_CHUNK"
 MIN_HOPS = 1
 MAX_HOPS = 4
 
+_MAX_NEIGHBORS_PER_ENTITY = 10
+
 
 class QueryGenerationError(ValueError):
     """Raised when a schema vocabulary cannot produce a safe retrieval query."""
@@ -43,16 +45,6 @@ class SchemaVocabulary(NamedTuple):
 
     node_types: Sequence[str]
     relationship_types: Sequence[str]
-
-
-# The generated query collects neighbor connections with this clause; it is
-# kept as a named constant so the collect expression cannot drift away from
-# the shape the RETURN clause expects.
-_COLLECT_CONNECTIONS = """collect(DISTINCT {
-         name: neighbor.name,
-         type: [l IN labels(neighbor) WHERE NOT l IN ["__Entity__", "__KGBuilder__"]][0],
-         hops: length(path)
-     }) AS raw_connections"""
 
 
 def _validate_identifier(token: str, kind: str) -> str:
@@ -139,6 +131,7 @@ def generate_retrieval_query(
     schema_vocabulary: SchemaVocabulary,
     max_hops: int = 2,
     entity_types: Optional[Sequence[str]] = None,
+    neighbor_types: Optional[Sequence[str]] = None,
 ) -> str:
     """Generate the retrieval Cypher for a schema's vocabulary.
 
@@ -147,19 +140,25 @@ def generate_retrieval_query(
     with a ``score`` field; the retrieval query is appended to it.
 
     The query is a single-branch traversal ending in the shared RETURN shape
-    (``chunk_text``, ``document_id``, ``document_title``, ``entity_name``,
-    ``entity_type``, ``entity_description``, ``connections``, ``score``)
-    followed by ``ORDER BY score DESC LIMIT $limit`` (the historical row cap,
-    applied once to the whole result):
+    (``chunk_text``, ``document_id``, ``document_title``, ``datasource_id``,
+    ``tags``, ``entities``, ``score``) followed by ``ORDER BY score DESC
+    LIMIT $result_limit``. One row is returned per matched chunk; each row
+    carries a nested ``entities`` list, and each entity carries a nested
+    ``connections`` list of its neighbors:
 
-      * the parent Document via ``(node)-[:FROM_DOCUMENT]->(doc)``,
-      * the entities attached to the matched chunk via
-        ``(e)-[:FROM_CHUNK]->(node)``, restricted to the schema's active
-        entity labels,
+      * the parent Document via ``(node)-[:FROM_DOCUMENT]->(doc)``, with
+        ``$min_score``/``$datasource_id`` filtering (legacy documents
+        without a ``datasource_id`` still match),
+      * the anchor entities attached to the matched chunk via
+        ``(e)-[:FROM_CHUNK]->(node)``, restricted to ``entity_types`` when
+        given,
       * their neighbors reached through the schema's relationship types up
-        to ``max_hops``, restricted to the schema's active node types so
-        Document, Chunk and other library-internal labels cannot be
-        reported as typed neighbors.
+        to ``max_hops``, restricted to ``neighbor_types`` (default: all
+        schema node types) so Document, Chunk and other library-internal
+        labels cannot be reported as typed neighbors. When the same neighbor
+        is reachable at several depths only the shortest hops are kept;
+        neighbors are ordered by hops then name and capped at
+        ``_MAX_NEIGHBORS_PER_ENTITY`` per entity.
 
     The shape is deliberately a single traversal, not a CALL subquery with
     UNIONed branches: Neo4j 5.x runs CALL subqueries in their own scope and
@@ -170,30 +169,38 @@ def generate_retrieval_query(
     Args:
         schema_vocabulary: The schema's node_types and relationship_types.
         max_hops: Neighbor traversal depth, clamped to [MIN_HOPS, MAX_HOPS].
-        entity_types: Optional entity label filter applied to the entities
-            attached to the matched chunk. Unknown labels are logged as
-            warnings but passed through unchanged.
+        entity_types: Optional entity label filter applied to the anchor
+            entities attached to the matched chunk. Unknown labels are
+            logged as warnings but passed through unchanged.
+        neighbor_types: Optional node label filter applied to the neighbors
+            reached from the anchor entities; defaults to all schema
+            node_types. Unknown labels are logged as warnings but passed
+            through unchanged.
 
     Returns:
         The retrieval_query string for VectorCypherRetriever.
 
     Raises:
-        QueryGenerationError: If any token (vocabulary or entity_types) is
-            not a valid Cypher identifier. Empty vocabularies are rejected
-            at schema-load time, before this point.
+        QueryGenerationError: If any token (vocabulary, entity_types or
+            neighbor_types) is not a valid Cypher identifier. Empty
+            vocabularies are rejected at schema-load time, before this point.
     """
     vocabulary = _validate_identifiers(schema_vocabulary)
     safe_hops = effective_max_hops(max_hops)
 
-    active_types = (
+    active_entity_types = (
         _validate_entity_types(vocabulary, entity_types) if entity_types else vocabulary.node_types
     )
+    active_neighbor_types = (
+        _validate_entity_types(vocabulary, neighbor_types)
+        if neighbor_types
+        else vocabulary.node_types
+    )
     # Pipe-joined label alternation for Cypher's (e:(A|B)) label syntax.
-    entity_label_alternation = "|".join(active_types)
-    # Quoted Cypher list of active entity labels: `['Task', 'Milestone']`.
+    entity_label_alternation = "|".join(active_entity_types)
     # A pipe-joined string would never match any real label — labels are
     # matched one by one, never as a literal alternation string.
-    entity_label_list = ", ".join(f"'{t}'" for t in active_types)
+    neighbor_label_list = ", ".join(f"'{t}'" for t in active_neighbor_types)
     rel_type_alternation = "|".join(vocabulary.relationship_types)
 
     logger.debug(
@@ -206,27 +213,46 @@ def generate_retrieval_query(
     return f"""
 OPTIONAL MATCH (node)-[:FROM_DOCUMENT]->(doc:Document)
 
+WITH node, score, doc
+WHERE ($min_score IS NULL OR score >= $min_score)
+  AND ($datasource_id IS NULL OR doc IS NULL OR doc.datasource_id IS NULL
+       OR doc.datasource_id = $datasource_id)
+
 OPTIONAL MATCH (e)-[:{_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)
 WHERE e:({entity_label_alternation})
 
 OPTIONAL MATCH path = (e)-[:{rel_type_alternation}*1..{safe_hops}]-(neighbor)
 WHERE neighbor <> e
-  AND any(l IN labels(neighbor) WHERE l IN [{entity_label_list}])
+  AND any(l IN labels(neighbor) WHERE l IN [{neighbor_label_list}])
+
+WITH node, score, doc, e, neighbor, min(length(path)) AS hops
+ORDER BY hops ASC, neighbor.name ASC
 
 WITH node, score, doc, e,
-     {_COLLECT_CONNECTIONS}
+     [c IN collect(CASE WHEN neighbor IS NULL THEN NULL ELSE {{
+         name: neighbor.name,
+         type: [l IN labels(neighbor) WHERE NOT l IN ["__Entity__", "__KGBuilder__"]][0],
+         hops: hops
+     }} END) WHERE c IS NOT NULL AND c.name IS NOT NULL][0..{_MAX_NEIGHBORS_PER_ENTITY}] AS connections
 
-WITH node, score, doc, e,
-     [c IN raw_connections WHERE c.name IS NOT NULL] AS connections
+WITH node, score, doc,
+     collect({{
+         name: e.name,
+         type: [l IN labels(e) WHERE NOT l IN ["__Entity__", "__KGBuilder__"]][0],
+         description: e.description,
+         connections: connections
+     }}) AS raw_entities
+
+WITH node, score, doc,
+     [x IN raw_entities WHERE x.name IS NOT NULL] AS entities
 
 RETURN node.text AS chunk_text,
        doc.document_id AS document_id,
        doc.title AS document_title,
-       e.name AS entity_name,
-       [l IN labels(e) WHERE NOT l IN ["__Entity__", "__KGBuilder__"]][0] AS entity_type,
-       e.description AS entity_description,
-       connections,
+       doc.datasource_id AS datasource_id,
+       doc.tags AS tags,
+       entities,
        score
 ORDER BY score DESC
-LIMIT $limit
+LIMIT $result_limit
 """

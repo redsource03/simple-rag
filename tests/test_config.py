@@ -135,6 +135,13 @@ class TestProviderConfig:
         assert config.ollama_num_ctx == 32768
         assert config.ollama_num_keep_alive == "30m"
 
+    def test_neutral_default_hosts_and_model(self) -> None:
+        config = ProviderConfig()
+        assert config.llm_base_url == "http://localhost:11434"
+        assert config.embedding_base_url == "http://localhost:11434"
+        assert config.ollama_base_url == "http://localhost:11434"
+        assert config.llm_model == "qwen-coder:latest"
+
     def test_llm_model_follows_environment(self, monkeypatch: "pytest.MonkeyPatch") -> None:
         """The configured LLM model comes from the environment, whatever
         that is on the current machine (qwen-coder here, local/qwen-coder
@@ -243,3 +250,28 @@ class TestAppConfig:
         monkeypatch.setenv("DEBUG", "false")
         config = AppConfig.from_env()
         assert config.debug is False
+
+
+class TestStartupLog:
+    def test_main_logs_effective_provider_config(
+        self, monkeypatch: "pytest.MonkeyPatch", caplog: "pytest.LogCaptureFixture"
+    ) -> None:
+        import logging
+        from unittest.mock import MagicMock
+
+        from simple_rag import __main__ as entry
+
+        monkeypatch.setenv("LLM_API_KEY", "secret-llm-key")
+        monkeypatch.setenv("EMBEDDING_API_KEY", "secret-embedding-key")
+        monkeypatch.setattr(entry, "create_mcp_server", MagicMock())
+        with caplog.at_level(logging.INFO, logger=entry.logger.name):
+            entry.main()
+        text = caplog.text
+        assert "llm_provider=ollama" in text
+        assert "llm_model=qwen-coder:latest" in text
+        assert "llm_base_url=http://localhost:11434" in text
+        assert "embedding_provider=ollama" in text
+        assert "embedding_model=qwen3-embedding-cpu" in text
+        assert "embedding_base_url=http://localhost:11434" in text
+        assert "secret-llm-key" not in text
+        assert "secret-embedding-key" not in text

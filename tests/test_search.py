@@ -10,6 +10,10 @@ Covers:
  - max_hops clamping (1, 2, 4, 5→4)
  - Default schema fallback when datasource_id is absent
  - Retriever constructor signature contract (positional-arg dependency)
+ - Result formatting (_format_chunk_result record → RetrieverResultItem)
+ - Datasource over-fetch and query_params plumbing (datasource_id, min_score,
+   result_limit)
+ - neighbor_types forwarding to the query generator
  - Error handling (structured error dict)
 """
 
@@ -102,11 +106,12 @@ class TestRetrieverConstructorContract:
         self,
     ) -> None:
         """The search tool itself passes (driver, index_name, query, embedder)
-        positionally, matching the library's constructor order."""
+        positionally, matching the library's constructor order; the only keyword
+        argument is the result formatter."""
         _, _, mock_class = _search(query="test")
         args, kwargs = mock_class.call_args
         assert len(args) == 4
-        assert not kwargs
+        assert list(kwargs) == ["result_formatter"]
         assert isinstance(args[0], MagicMock)  # driver
         assert args[1] == "chunk_index"  # index name
         assert isinstance(args[2], str) and args[2]  # retrieval query
@@ -209,6 +214,14 @@ class TestSearchSuccess:
         call_kwargs = mock_retriever.search.call_args.kwargs
         assert call_kwargs["query_text"] == "my search query"
 
+    def test_empty_retriever_result_returns_success_with_no_results(self) -> None:
+        """No matching chunks is a successful search with an empty result set."""
+        result, _, _ = _search(query="test")
+
+        assert result["status"] == "success"
+        assert result["results"] == []
+        assert result["total_count"] == 0
+
 
 # ---------------------------------------------------------------------------
 # Per-schema query generation
@@ -257,6 +270,16 @@ class TestPerSchemaQueryGeneration:
 
         query = _retriever_query(mock_class)
         assert "Risk" in query
+
+    def test_neighbor_types_forwarded_to_query_generator(self) -> None:
+        """neighbor_types is handed to generate_retrieval_query unchanged."""
+        with patch(
+            "simple_rag.tools.search.generate_retrieval_query",
+            return_value="MATCH RETURN 1 AS chunk_text",
+        ) as mock_generate:
+            _search(query="test", neighbor_types=["Risk", "Task"])
+
+        assert mock_generate.call_args.kwargs["neighbor_types"] == ["Risk", "Task"]
 
     def test_query_has_no_legacy_community_shapes(self) -> None:
         """The generated query contains no Community/legacy traversal."""
@@ -314,10 +337,10 @@ class TestSearchPlumbing:
         assert call_kwargs["top_k"] == 10
 
     def test_search_with_limit(self) -> None:
-        """limit is passed to the retriever query params."""
-        _, mock_retriever, _ = _search(query="test", limit=50)
+        """limit is passed to the retriever query params as result_limit."""
+        _, mock_retriever, _ = _search(query="test", top_k=10, limit=3)
         call_kwargs = mock_retriever.search.call_args.kwargs
-        assert call_kwargs["query_params"]["limit"] == 50
+        assert call_kwargs["query_params"]["result_limit"] == 3
 
     def test_search_filters_in_response(self) -> None:
         """Response includes filters dict with applied parameters."""
@@ -335,6 +358,85 @@ class TestSearchPlumbing:
 
         assert result["filters"]["max_hops"] == 4
         assert "1..4" in _retriever_query(mock_class)
+
+    def test_query_params_carry_datasource_id_and_min_score(self) -> None:
+        """datasource_id and min_score reach the retriever query params."""
+        _, mock_retriever, _ = _search(
+            query="test",
+            datasource_id="project-plan",
+            min_score=0.42,
+            top_k=10,
+            limit=3,
+        )
+
+        query_params = mock_retriever.search.call_args.kwargs["query_params"]
+        assert query_params["datasource_id"] == "project-plan"
+        assert query_params["min_score"] == 0.42
+        assert query_params["result_limit"] == 3
+
+    def test_result_limit_is_min_of_limit_and_top_k(self) -> None:
+        """result_limit never exceeds top_k, since at most top_k chunks exist."""
+        _, mock_retriever, _ = _search(query="test", top_k=4, limit=25)
+
+        query_params = mock_retriever.search.call_args.kwargs["query_params"]
+        assert query_params["result_limit"] == 4
+
+    def test_filters_echo_datasource_neighbor_and_score_parameters(self) -> None:
+        """The filters echo carries the new parameters alongside the old ones."""
+        result, _, _ = _search(
+            query="test",
+            datasource_id="project-plan",
+            neighbor_types=["Threatens"],
+            min_score=0.3,
+        )
+
+        assert result["filters"]["datasource_id"] == "project-plan"
+        assert result["filters"]["neighbor_types"] == ["Threatens"]
+        assert result["filters"]["min_score"] == 0.3
+
+
+class TestDatasourceOverfetch:
+    def test_overfetch_applied_when_datasource_id_given(self) -> None:
+        """With datasource scoping the vector search over-fetches by the factor."""
+        from simple_rag.tools.search import _DATASOURCE_OVERFETCH_FACTOR
+
+        _, mock_retriever, _ = _search(query="test", datasource_id="project-plan", top_k=4)
+
+        assert mock_retriever.search.call_args.kwargs["top_k"] == 4 * _DATASOURCE_OVERFETCH_FACTOR
+
+    def test_no_overfetch_without_datasource_id(self) -> None:
+        """Without datasource scoping top_k is passed through unchanged."""
+        _, mock_retriever, _ = _search(query="test", top_k=4)
+
+        assert mock_retriever.search.call_args.kwargs["top_k"] == 4
+
+
+class TestFormatChunkResult:
+    def test_format_chunk_result_maps_record_into_item(self) -> None:
+        """A retrieval-query record becomes content plus structured metadata."""
+        from simple_rag.tools.search import _format_chunk_result
+
+        record = {
+            "chunk_text": "Ship the Q3 release",
+            "score": 0.87,
+            "document_id": "doc-1",
+            "document_title": "Project plan",
+            "datasource_id": "project-plan",
+            "tags": ["planning"],
+            "entities": [{"name": "Q3 Launch", "type": "Task"}],
+        }
+
+        item = _format_chunk_result(record)
+
+        assert item.content == "Ship the Q3 release"
+        assert item.metadata == {
+            "score": 0.87,
+            "document_id": "doc-1",
+            "document_title": "Project plan",
+            "datasource_id": "project-plan",
+            "tags": ["planning"],
+            "entities": [{"name": "Q3 Launch", "type": "Task"}],
+        }
 
 
 # ---------------------------------------------------------------------------

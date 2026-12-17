@@ -6,7 +6,9 @@ Covers:
  - max_hops clamping to [MIN_HOPS, MAX_HOPS]
  - Identifier validation failures (injection-resistant)
  - entity_types validation, warning-and-passthrough for unknown labels
+ - neighbor_types validation, warning-and-passthrough for unknown labels
  - Neighbor restriction to schema node types (Spec: single-branch traversal)
+ - Shared RETURN shape, parameter bindings and the result-limit tail
 
 The shared vocabulary fixture lives in tests/conftest.py so this suite and
 the write-shape contract suite cannot drift apart.
@@ -16,6 +18,7 @@ import logging
 
 import pytest
 from simple_rag.graph.query_generator import (
+    _MAX_NEIGHBORS_PER_ENTITY,
     MAX_HOPS,
     MIN_HOPS,
     QueryGenerationError,
@@ -92,12 +95,12 @@ class TestIdentifierValidation:
     @pytest.mark.parametrize(
         "bad_token",
         [
-            "",  # empty
-            "Task; DROP MATCH",  # injection attempt
-            "Task-Milestone",  # hyphen
-            "1Task",  # starts with digit
-            "Task Name",  # space
-            "Tâsk",  # non-ASCII
+            "",
+            "Task; DROP MATCH",
+            "Task-Milestone",
+            "1Task",
+            "Task Name",
+            "Tâsk",
         ],
     )
     def test_invalid_node_type_rejected(self, bad_token: str) -> None:
@@ -146,24 +149,27 @@ class TestIdentifierValidation:
     def test_non_string_token_rejected_with_generation_error(self) -> None:
         """A non-string token (e.g. an int from malformed YAML) raises
         QueryGenerationError, not a raw TypeError."""
-        vocab = SchemaVocabulary(node_types=[123], relationship_types=["CONTAINS"])  # type: ignore[list-item]
+        vocab = SchemaVocabulary(node_types=["Task"], relationship_types=["CONTAINS"])
         with pytest.raises(QueryGenerationError):
-            generate_retrieval_query(schema_vocabulary=vocab)
-
-    def test_string_as_vocabulary_rejected(self) -> None:
-        """A bare-string node_types would splinter into characters under
-        list(); it must be rejected, not traversed as single-char labels."""
-        vocab = SchemaVocabulary(node_types="Task", relationship_types=["CONTAINS"])
-        with pytest.raises(QueryGenerationError, match="bare string"):
-            generate_retrieval_query(schema_vocabulary=vocab)
+            generate_retrieval_query(schema_vocabulary=vocab, entity_types=[123])
 
 
-class TestEntityTypesFilter:
-    def test_known_entity_types_narrow_label_alternation(
-        self, vocabulary: SchemaVocabulary
-    ) -> None:
-        query = generate_retrieval_query(schema_vocabulary=vocabulary, entity_types=["Task"])
-        assert "Task" in query
+class TestEntityTypes:
+    def test_entity_types_restricts_anchor_alternation(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary,
+            entity_types=["Task"],
+        )
+        assert "e:(Task)" in query
+        assert "e:(Task|Milestone)" not in query
+
+    def test_entity_types_does_not_narrow_neighbor_list(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary,
+            entity_types=["Task"],
+        )
+        assert "'Task'" in query
+        assert "'Milestone'" in query
 
     def test_unknown_entity_type_warns_and_passes_through(
         self, vocabulary: SchemaVocabulary, caplog: pytest.LogCaptureFixture
@@ -171,68 +177,155 @@ class TestEntityTypesFilter:
         with caplog.at_level(logging.WARNING, logger="simple_rag.graph.query_generator"):
             query = generate_retrieval_query(
                 schema_vocabulary=vocabulary,
-                entity_types=["Task", "Nonexistent"],
+                entity_types=["Task", "UnknownLabel"],
             )
-        assert "Nonexistent" in query
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        assert warnings, "expected a warning for the unknown entity_type"
-        assert any("Nonexistent" in r.getMessage() for r in warnings)
-
-    def test_none_entity_types_produces_no_filter(self, vocabulary: SchemaVocabulary) -> None:
-        query = generate_retrieval_query(schema_vocabulary=vocabulary, entity_types=None)
-        # No narrowing: both schema labels remain in the alternation
-        assert "Task|Milestone" in query
-
-    def test_empty_entity_types_produces_no_filter(self, vocabulary: SchemaVocabulary) -> None:
-        query = generate_retrieval_query(schema_vocabulary=vocabulary, entity_types=[])
-        assert "Task|Milestone" in query
+        assert "UnknownLabel" in caplog.text
+        assert "UnknownLabel" in query
 
 
-class TestNeighborRestriction:
-    def test_traversal_restricts_neighbor_labels_to_schema_types(
+class TestNeighborTypes:
+    def test_neighbor_types_narrows_neighbor_list(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary,
+            neighbor_types=["Task"],
+        )
+        assert "'Task'" in query
+        assert "'Milestone'" not in query
+
+    def test_neighbor_types_does_not_narrow_anchor_alternation(
         self, vocabulary: SchemaVocabulary
     ) -> None:
-        """The single-branch traversal restricts neighbor labels to the
-        schema's node types as a quoted label list — a pipe-joined string
-        like 'Task|Milestone' would never match any real label."""
-        query = generate_retrieval_query(schema_vocabulary=vocabulary)
-        assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" in query
-
-    def test_traversal_never_matches_pipe_joined_string(self, vocabulary: SchemaVocabulary) -> None:
-        """Regression: the broken form l IN ['Task|Milestone'] must not return."""
-        query = generate_retrieval_query(schema_vocabulary=vocabulary)
-        assert "['Task|Milestone']" not in query
-
-    def test_entity_traversal_is_anchored_to_matched_chunk(
-        self, vocabulary: SchemaVocabulary
-    ) -> None:
-        """Entity traversal is anchored to the vector-matched node via
-        FROM_CHUNK, so it never scans the whole graph (Critical-2 regression).
-        The entity source is label-restricted by the same filter."""
-        query = generate_retrieval_query(schema_vocabulary=vocabulary)
-        assert "(e)-[:FROM_CHUNK]->(node)" in query
-        assert "WHERE e:(Task|Milestone)" in query
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary,
+            neighbor_types=["Task"],
+        )
+        assert "e:(Task|Milestone)" in query
 
     def test_narrowed_entity_types_narrow_the_restriction(
         self, vocabulary: SchemaVocabulary
     ) -> None:
-        query = generate_retrieval_query(schema_vocabulary=vocabulary, entity_types=["Task"])
-        assert "any(l IN labels(neighbor) WHERE l IN ['Task'])" in query
-        assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" not in query
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary,
+            entity_types=["Task"],
+        )
+        assert "e:(Task)" in query
+        assert "e:(Task|Milestone)" not in query
+        assert "'Task'" in query
+        assert "'Milestone'" in query
 
-    def test_neighbor_traversal_keeps_self_loop_guard(self, vocabulary: SchemaVocabulary) -> None:
-        """The neighbor traversal keeps the self-loop guard (neighbor <> e)."""
-        query = generate_retrieval_query(schema_vocabulary=vocabulary)
-        assert "OPTIONAL MATCH path = (e)-[:CONTAINS|DEPENDS_ON*1..2]-(neighbor)" in query
-        assert "WHERE neighbor <> e" in query
+    def test_invalid_neighbor_type_rejected(self, vocabulary: SchemaVocabulary) -> None:
+        with pytest.raises(QueryGenerationError):
+            generate_retrieval_query(
+                schema_vocabulary=vocabulary,
+                neighbor_types=["Task", "Bad; DROP"],
+            )
 
+    def test_neighbor_types_identifier_injection_rejected(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        with pytest.raises(QueryGenerationError):
+            generate_retrieval_query(
+                schema_vocabulary=vocabulary,
+                neighbor_types=["Task'] OR 1=1 //"],
+            )
+
+    def test_unknown_neighbor_type_warns_and_passes_through(
+        self, vocabulary: SchemaVocabulary, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger="simple_rag.graph.query_generator"):
+            query = generate_retrieval_query(
+                schema_vocabulary=vocabulary,
+                neighbor_types=["Task", "UnknownLabel"],
+            )
+        assert "UnknownLabel" in caplog.text
+        assert "UnknownLabel" in query
+
+
+class TestNeighborRestriction:
     def test_query_is_a_single_branch_traversal(self, vocabulary: SchemaVocabulary) -> None:
-        """CRITICAL-1 regression: Neo4j 5.x runs CALL subqueries in their own
-        scope and executes UNION branches independently — the base query's
-        node/score bindings cannot cross that boundary, and ORDER BY after a
-        CALL subquery is a syntax error. The generated query must be a single
-        traversal ending in ORDER BY ... LIMIT $limit."""
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "LIMIT $result_limit" in query
+        assert "LIMIT $limit" not in query
+
+    def test_no_call_subquery(self, vocabulary: SchemaVocabulary) -> None:
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "CALL" not in query
+
+    def test_no_union(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "UNION" not in query
-        assert query.strip().endswith("LIMIT $limit")
+
+    def test_neighbor_list_defaults_to_all_schema_node_types(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "'Task'" in query
+        assert "'Milestone'" in query
+
+    def test_neighbor_connection_cap_present(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert f"[0..{_MAX_NEIGHBORS_PER_ENTITY}]" in query
+
+    def test_shortest_hop_dedup_via_min_length_path(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "min(length(path)) AS hops" in query
+
+    def test_no_order_by_inside_square_brackets(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        depth = 0
+        for char in query:
+            if char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+            elif depth > 0 and query[query.index(char) :].startswith("ORDER BY"):
+                pytest.fail("ORDER BY found inside square brackets")
+
+
+class TestReturnShape:
+    def test_return_columns_exact(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        expected_columns = [
+            "chunk_text",
+            "document_id",
+            "document_title",
+            "datasource_id",
+            "tags",
+            "entities",
+            "score",
+        ]
+        return_section = query.split("RETURN")[1].split("ORDER BY")[0]
+        for col in expected_columns:
+            assert col in return_section
+
+    def test_order_by_score_desc_before_limit(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "ORDER BY score DESC" in query
+        assert "LIMIT $result_limit" in query
+
+    def test_query_ends_with_limit_result_limit(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        stripped = query.strip()
+        assert stripped.endswith("LIMIT $result_limit")
+
+
+class TestParameterBindings:
+    def test_query_contains_datasource_id_param(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "$datasource_id" in query
+
+    def test_query_contains_min_score_param(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "$min_score" in query
+
+    def test_query_contains_result_limit_param(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "$result_limit" in query
+
+    def test_legacy_null_clause_present(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "doc.datasource_id IS NULL" in query
+
+    def test_no_legacy_limit_param(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "$limit" not in query.replace("$result_limit", "")

@@ -165,7 +165,13 @@ class TestGeneratedQueryAgainstSeededGraph:
         composed = f"{base_query} {retrieval_query}"
 
         with graph_driver.session(database="neo4j") as session:
-            result = session.run(composed, top_k=1, limit=20)
+            result = session.run(
+                composed,
+                top_k=1,
+                datasource_id=None,
+                min_score=None,
+                result_limit=20,
+            )
             records = list(result)
 
         assert len(records) == 1, "the seeded chunk must produce exactly one row"
@@ -175,12 +181,16 @@ class TestGeneratedQueryAgainstSeededGraph:
         assert record["chunk_text"] == seed_write_shape["chunk_text"]
         assert record["document_title"] == seed_write_shape["doc_title"]
         assert record["document_id"] == seed_write_shape["doc_id"]
-        assert record["entity_name"] == seed_write_shape["task_name"]
-        assert record["entity_type"] == "Task"
-        assert record["entity_description"] == seed_write_shape["task_description"]
+
+        entities = record["entities"]
+        assert len(entities) == 1, "the seeded chunk must carry exactly one entity"
+        entity = entities[0]
+        assert entity["name"] == seed_write_shape["task_name"]
+        assert entity["type"] == "Task"
+        assert entity["description"] == seed_write_shape["task_description"]
 
         # Typed neighbors: only schema node types, reached via CONTAINS.
-        connections = record["connections"]
+        connections = entity["connections"]
         connection_names = {c["name"] for c in connections}
         connection_types = {c["type"] for c in connections}
         assert connection_names == {seed_write_shape["milestone_name"]}
@@ -202,4 +212,4 @@ class TestGeneratedQueryAgainstSeededGraph:
             index_name="chunk_index",
             retrieval_query=generate_retrieval_query(schema_vocabulary=_SEED_VOCABULARY),
         )
-        assert retriever.retrieval_query.strip().endswith("LIMIT $limit")
+        assert retriever.retrieval_query.strip().endswith("LIMIT $result_limit")

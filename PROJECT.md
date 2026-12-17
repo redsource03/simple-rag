@@ -64,7 +64,7 @@ Out of scope (unless the owner says otherwise): multi-tenant SaaS features, GUI 
 
 ### Infrastructure & operations
 
-- Provider-agnostic LLM/embedder factory with Ollama (default: qwen-rag LLM, qwen3-embedding-cpu embeddings) and OpenAI-compatible providers.
+- Provider-agnostic LLM/embedder factory with Ollama (default: qwen-coder:latest LLM, qwen3-embedding-cpu embeddings) and OpenAI-compatible providers.
 - Rate-limited Ollama wrapper (concurrency-limited single-stream local inference) for stability on consumer hardware.
 - Boot-safe vector index creation with visible startup logging (idempotent; loud errors on auth/misconfiguration).
 - Docker Compose: Neo4j + MCP server (http://localhost:8000) in one command.

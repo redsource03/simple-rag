@@ -85,14 +85,14 @@ _DOCKER_UNAVAILABLE = not _docker_available()
 _DOCKER_FAIL_REASON = (
     "Docker is unavailable; integration tests need a running Docker "
     "daemon for the testcontainers Neo4j. Start Docker (and run "
-    "`poetry install -E dev`), or run `pytest -m \"not integration\"` to "
+    '`poetry install -E dev`), or run `pytest -m "not integration"` to '
     "skip this suite explicitly."
 )
 
 _TESTCONTAINERS_FAIL_REASON = (
     "testcontainers[neo4j] is not installed; integration tests are "
     "mandatory. Run `poetry install -E dev`, or run "
-    "`pytest -m \"not integration\"` to skip this suite explicitly."
+    '`pytest -m "not integration"` to skip this suite explicitly.'
 )
 
 

@@ -56,11 +56,9 @@ class ProviderConfig:
 
     # --- LLM settings ---
     llm_provider: str = field(default_factory=lambda: os.getenv("LLM_PROVIDER", "ollama"))
-    llm_model: str = field(
-        default_factory=lambda: os.getenv("LLM_MODEL", "mdq100/qwen3.5-coder:35b")
-    )
+    llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "qwen-coder:latest"))
     llm_base_url: str = field(
-        default_factory=lambda: os.getenv("LLM_BASE_URL", "http://paulcab-ms-7d75:11434")
+        default_factory=lambda: os.getenv("LLM_BASE_URL", "http://localhost:11434")
     )
     llm_api_key: str = field(default_factory=lambda: os.getenv("LLM_API_KEY", "change_me"))
     llm_max_tokens: int = field(default_factory=lambda: int(os.getenv("LLM_MAX_TOKENS", "4096")))
@@ -76,7 +74,7 @@ class ProviderConfig:
         default_factory=lambda: os.getenv("EMBEDDING_MODEL", "qwen3-embedding-cpu")
     )
     embedding_base_url: str = field(
-        default_factory=lambda: os.getenv("EMBEDDING_BASE_URL", "http://paulcab-ms-7d75:11434")
+        default_factory=lambda: os.getenv("EMBEDDING_BASE_URL", "http://localhost:11434")
     )
     embedding_api_key: str = field(
         default_factory=lambda: os.getenv("EMBEDDING_API_KEY", "change_me")
@@ -89,7 +87,7 @@ class ProviderConfig:
     openai_base_url: str = field(default_factory=lambda: os.getenv("OPENAI_BASE_URL", ""))
     openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
     ollama_base_url: str = field(
-        default_factory=lambda: os.getenv("OLLAMA_BASE_URL", "http://paulcab-ms-7d75:11434")
+        default_factory=lambda: os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     )
     ollama_api_key: str = field(default_factory=lambda: os.getenv("OLLAMA_API_KEY", "change_me"))
     ollama_max_concurrency: int = field(

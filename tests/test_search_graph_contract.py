@@ -84,17 +84,20 @@ class TestEntityWriteShape:
         assert f"(:{BASE_ENTITY_LABEL})" not in generated_query
 
     def test_query_strips_base_entity_label_from_entity_type(self, generated_query: str) -> None:
-        """The reported entity_type strips __Entity__ and __KGBuilder__ via
-        the exact expression.
+        """The reported entity type strips __Entity__ and __KGBuilder__ via
+        the exact expression, as the ``type:`` key of each entity map inside
+        the ``entities`` column.
 
         A substring check like ``BASE_ENTITY_LABEL.strip("_") in query``
         asserts the word "Entity" (nearly always true); assert the exact
         generated expression instead.
         """
         assert (
-            f'[l IN labels(e) WHERE NOT l IN ["{BASE_ENTITY_LABEL}", "__KGBuilder__"]][0]'
-            " AS entity_type" in generated_query
+            f'type: [l IN labels(e) WHERE NOT l IN ["{BASE_ENTITY_LABEL}", "__KGBuilder__"]][0],'
+            in generated_query
         )
+        assert " AS entities" in generated_query
+        assert " AS entity_type" not in generated_query
 
     def test_query_strips_base_entity_label_from_neighbor_type(self, generated_query: str) -> None:
         """Neighbor types reported in connections strip __Entity__ and
@@ -114,8 +117,8 @@ class TestEntityWriteShape:
             entity_types=["Task"],
         )
         assert (
-            f'[l IN labels(e) WHERE NOT l IN ["{BASE_ENTITY_LABEL}", "__KGBuilder__"]][0]'
-            " AS entity_type" in query
+            f'type: [l IN labels(e) WHERE NOT l IN ["{BASE_ENTITY_LABEL}", "__KGBuilder__"]][0],'
+            in query
         )
 
 
@@ -153,12 +156,23 @@ class TestNeighborRestriction:
         assert "WHERE e:(Task|Milestone)" in generated_query
 
     def test_entity_type_filter_narrows_the_restriction(self) -> None:
-        query = generate_retrieval_query(
-            schema_vocabulary=SchemaVocabulary(
-                node_types=["Task", "Milestone"],
-                relationship_types=["CONTAINS", "DEPENDS_ON"],
-            ),
-            entity_types=["Task"],
+        """entity_types narrows only the anchor alternation; the neighbor
+        label list is driven by neighbor_types (default: all schema node
+        types)."""
+        vocabulary = SchemaVocabulary(
+            node_types=["Task", "Milestone"],
+            relationship_types=["CONTAINS", "DEPENDS_ON"],
         )
-        assert "any(l IN labels(neighbor) WHERE l IN ['Task'])" in query
-        assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" not in query
+        query = generate_retrieval_query(schema_vocabulary=vocabulary, entity_types=["Task"])
+        assert "WHERE e:(Task)" in query
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" in query
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task'])" not in query
+
+        narrowed = generate_retrieval_query(
+            schema_vocabulary=vocabulary,
+            entity_types=["Task"],
+            neighbor_types=["Milestone"],
+        )
+        assert "WHERE e:(Task)" in narrowed
+        assert "any(l IN labels(neighbor) WHERE l IN ['Milestone'])" in narrowed
+        assert "any(l IN labels(neighbor) WHERE l IN ['Task', 'Milestone'])" not in narrowed

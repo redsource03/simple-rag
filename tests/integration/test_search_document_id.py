@@ -146,11 +146,11 @@ class TestSearchSurfacesDocumentId:
 
         assert search_result["status"] == "success", f"search failed: {search_result.get('error')}"
         assert search_result["total_count"] >= 1
-        contents = [str(item["content"]) for item in search_result["results"]]
+        items = search_result["results"]
         assert all(
-            document_id in content for content in contents
-        ), f"every result row must carry the ingested document_id: {contents}"
-        assert any("Id Discovery Probe" in content for content in contents)
+            item["metadata"]["document_id"] == document_id for item in items
+        ), f"every result row must carry the ingested document_id: {items}"
+        assert any(item["metadata"]["document_title"] == "Id Discovery Probe" for item in items)
 
     async def test_duplicate_ingests_surface_distinct_ids(
         self,
@@ -180,13 +180,12 @@ class TestSearchSurfacesDocumentId:
         search_result = await search(query="document id discovery probe")
 
         assert search_result["status"] == "success", f"search failed: {search_result.get('error')}"
-        contents = [str(item["content"]) for item in search_result["results"]]
-        assert all(
-            first["document_id"] in content or second["document_id"] in content
-            for content in contents
-        ), f"every row must carry one of the two ids: {contents}"
-        assert any(first["document_id"] in content for content in contents)
-        assert any(second["document_id"] in content for content in contents)
+        items = search_result["results"]
+        result_ids = {item["metadata"]["document_id"] for item in items}
+        assert result_ids == {
+            first["document_id"],
+            second["document_id"],
+        }, f"every row must carry one of the two ids: {items}"
 
     async def test_document_without_id_property_maps_to_null(self, graph_driver: Any) -> None:
         """Defensive case (spec implementation decision): a Document node
@@ -215,7 +214,15 @@ class TestSearchSurfacesDocumentId:
             "MATCH (node:Chunk) WITH node, 1.0 AS score " "ORDER BY score DESC LIMIT $top_k"
         )
         with graph_driver.session(database="neo4j") as session:
-            rows = list(session.run(f"{base_query} {retrieval_query}", top_k=10, limit=20))
+            rows = list(
+                session.run(
+                    f"{base_query} {retrieval_query}",
+                    top_k=10,
+                    datasource_id=None,
+                    min_score=None,
+                    result_limit=20,
+                )
+            )
 
         assert len(rows) == 1
         assert rows[0]["document_id"] is None

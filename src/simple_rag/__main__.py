@@ -17,6 +17,8 @@ if str(project_root) not in sys.path:
 from simple_rag.config import AppConfig
 from simple_rag.mcp_server import create_mcp_server
 
+logger = logging.getLogger(__name__)
+
 
 def _configure_logging() -> None:
     """Attach a stderr handler to the root logger unless one is already configured.
@@ -43,6 +45,17 @@ def main() -> None:
     """Start the MCP server."""
     _configure_logging()
     config = AppConfig.from_env()
+    provider = config.provider
+    logger.info(
+        "Effective provider config: llm_provider=%s llm_model=%s llm_base_url=%s "
+        "embedding_provider=%s embedding_model=%s embedding_base_url=%s",
+        provider.llm_provider,
+        provider.llm_model,
+        provider.llm_base_url,
+        provider.embedding_provider,
+        provider.embedding_model,
+        provider.embedding_base_url,
+    )
     server = create_mcp_server(config)
     server.run(
         transport="http",

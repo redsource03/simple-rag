@@ -363,7 +363,8 @@ async def add_document(
     metadata). It is the caller's stable handle for the ingested document:
     persist it and refer to the document by it. Re-ingesting the same
     content intentionally produces a new id, and future tools must MATCH on
-    the ``document_id`` property — never on node identity.
+    the ``document_id`` property — never on node identity. The
+    ``datasource_id`` is also stored as metadata on the document.
 
     Args:
         datasource_id: The schema identifier (e.g., ``"tech-architecture"``).
@@ -419,7 +420,11 @@ async def add_document(
             }
     """
     document_id = str(uuid.uuid4())
-    document_metadata: dict[str, str] = {"title": title, "document_id": document_id}
+    document_metadata: dict[str, str] = {
+        "title": title,
+        "document_id": document_id,
+        "datasource_id": datasource_id,
+    }
     if tags:
         # The library's DocumentInfo.metadata is Dict[str, str] (verified
         # against 1.24.0; the contract tests pin it), so tags ride the
