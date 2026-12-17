@@ -1,17 +1,3 @@
-"""Tests for simple_rag.graph.query_generator — the pure schema-independent
-query generator seam.
-
-Covers:
-  - max_hops clamping to [MIN_HOPS, MAX_HOPS]
-  - Scaffold-type exclusion from the neighbor traversal
-  - Cypher-parameter label filters ($entity_types / $neighbor_types)
-  - Labels are never interpolated from any schema-related input
-  - Shared RETURN shape, parameter bindings and the result-limit tail
-
-The query takes no vocabulary: generate_retrieval_query(max_hops=...,
-include_evidence=...) produces identical text regardless of anything
-schema-related.
-"""
 
 import pytest
 from simple_rag.graph.query_generator import (
@@ -27,20 +13,14 @@ from simple_rag.graph.query_generator import (
 
 class TestSchemaIndependence:
     def test_query_is_identical_across_repeated_calls(self) -> None:
-        """Nothing schema-related can vary the text: two calls with the same
-        parameters produce byte-identical queries."""
         assert generate_retrieval_query() == generate_retrieval_query()
 
     def test_query_contains_no_schema_names(self) -> None:
-        """No schema vocabulary participates: typical schema label and
-        relationship names never appear in the query text."""
         query = generate_retrieval_query()
         for schema_name in ("Task", "Milestone", "CONTAINS", "DEPENDS_ON"):
             assert schema_name not in query
 
     def test_anchor_and_neighbors_use_entity_label(self) -> None:
-        """Anchors and neighbors are matched by the library-written
-        __Entity__ label, never by schema node types."""
         query = generate_retrieval_query()
         assert "(e:__Entity__)-[:FROM_CHUNK]->(node)" in query
         assert "-[*1..2]-(neighbor:__Entity__)" in query
@@ -80,8 +60,6 @@ class TestScaffoldExclusion:
         "scaffold_type", ["FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK"]
     )
     def test_scaffold_types_in_exclusion_list(self, scaffold_type: str) -> None:
-        """Library-internal relationship types are excluded from the
-        neighbor traversal via an explicit exclusion list."""
         query = generate_retrieval_query()
         exclusion_start = "none(r IN relationships(path) WHERE type(r) IN ["
         assert exclusion_start in query
@@ -89,8 +67,6 @@ class TestScaffoldExclusion:
         assert f"'{scaffold_type}'" in exclusion
 
     def test_scaffold_types_are_the_only_listed_exclusions(self) -> None:
-        """The exclusion list contains exactly the three scaffold types —
-        no schema relationship types leak into it."""
         query = generate_retrieval_query()
         exclusion = query.split("type(r) IN [")[1].split("]")[0]
         listed = [t.strip().strip("'") for t in exclusion.split(",")]
@@ -99,30 +75,21 @@ class TestScaffoldExclusion:
 
 class TestLabelFilterParameters:
     def test_entity_label_filter_via_parameter(self) -> None:
-        """The anchor filter travels as the $entity_types Cypher parameter,
-        never as an interpolated label alternation."""
         query = generate_retrieval_query()
         assert "$entity_types" in query
         assert "$entity_types IS NULL" in query
         assert "e:(" not in query
 
     def test_neighbor_label_filter_via_parameter(self) -> None:
-        """The neighbor filter travels as the $neighbor_types Cypher
-        parameter, never as an interpolated label list."""
         query = generate_retrieval_query()
         assert "$neighbor_types" in query
         assert "$neighbor_types IS NULL" in query
 
     def test_labels_never_interpolated(self) -> None:
-        """Traversal patterns match the fixed __Entity__ label only; no
-        dynamic label syntax is present anywhere in the text."""
         query = generate_retrieval_query()
         assert ":__Entity__" in query
-        # No dynamic label alternation or dynamic label match forms.
         assert "e:(Task)" not in query
         assert "|Milestone" not in query
-        # The FROM_DOCUMENT anchor edge and the FROM_CHUNK anchor edge are
-        # fixed constants; no other relationship type is interpolated.
         assert "-[:FROM_CHUNK]->(node)" in query
 
 
@@ -320,7 +287,6 @@ class TestIncludeEvidence:
 
     @pytest.mark.parametrize("include_evidence", [True, False])
     def test_query_schema_free_in_both_modes(self, include_evidence: bool) -> None:
-        """Neither evidence mode introduces any schema-dependent text."""
         query = generate_retrieval_query(include_evidence=include_evidence)
         assert "__Entity__" in query
         for schema_name in ("Task", "Milestone", "CONTAINS", "DEPENDS_ON"):

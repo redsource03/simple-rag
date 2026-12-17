@@ -373,16 +373,6 @@ def _is_endpoint_pruned(item: dict[str, Any]) -> bool:
 
 
 def _build_pruned_report(stats: Any) -> dict[str, Any]:
-    """Shape the library's pruning statistics into the response's ``pruned`` section.
-
-    ``nodes`` counts every dropped node and ``relationships`` every dropped
-    extracted relationship, including those dropped only because an endpoint
-    node was pruned (scaffold edges such as a pruned entity's FROM_CHUNK are
-    not extraction output and are ignored). The distinct-type lists count nodes by label and relationships
-    by type, but skip relationships dropped only because an endpoint node was
-    pruned (their cause is the node type already reported), each capped at
-    the top ``_PRUNED_TOP_N``.
-    """
     nodes = (stats or {}).get("pruned_nodes") or []
     rels = [
         item
@@ -404,7 +394,6 @@ def _build_pruned_report(stats: Any) -> dict[str, Any]:
 
 
 def _read_pruned(pipeline: Any, result: Any, datasource_id: str) -> dict[str, Any]:
-    """Read the pruning record from the component store; zeros on any failure."""
     try:
         pruner = _extraction_store(pipeline).all().get(f"{result.run_id}:{_PRUNER_COMPONENT}")
         stats = (pruner or {}).get("pruning_stats")
@@ -531,8 +520,6 @@ async def add_document(
         pipeline_kwargs: dict[str, Any] = {"document_title": title}
         applied_extension: Optional[dict[str, Any]] = None
         if schema_extension:
-            # Validated before any ingestion; a violation raises ValueError
-            # and rejects the whole call.
             effective_schema, applied_extension = merge_schema_extension(
                 build_pipeline_config(datasource_id), schema_extension
             )

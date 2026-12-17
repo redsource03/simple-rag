@@ -47,9 +47,6 @@ class _StubEmbedder(Embedder):
 
 @pytest.fixture
 def stubbed_search(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Patch the search tool's embedder factory (the container has no real
-    embedding model). The generated query is schema-independent, so there is
-    no vocabulary to resolve."""
     monkeypatch.setattr(
         "simple_rag.tools.search._get_query_embedder",
         lambda: _StubEmbedder(),

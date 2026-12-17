@@ -1,4 +1,3 @@
-"""Contract tests pinning the pruning-stats accessor to the installed neo4j-graphrag."""
 
 from neo4j_graphrag.components.graph_pruning import (
     GraphPruningResult,

@@ -1,23 +1,3 @@
-"""Integration test: add_document's schema_extension against a real Neo4j.
-
-Issue #43: ``add_document`` accepts an optional additive ``schema_extension``
-dict ({node_types, relationship_types, patterns}) that widens the base schema
-for a single ingest. Validation rejects the whole call BEFORE anything is
-ingested (status ``error``, nothing written); the success response gains a
-``pruned`` report of what the schema dropped and, when an extension was
-applied, echoes it — and the Document node carries the applied extension as
-a JSON string in its ``schema_extension`` property.
-
-Mirrors tests/integration/test_failed_chunk_detection.py: the LLM is a
-deterministic stub returning a fixed extraction (nodes spanning the base
-schema AND an undeclared type, relationships spanning declared and undeclared
-types), the embedder is inert. Everything downstream of the stubs — the
-template pipeline, the schema merger, the pruner, the lexical-graph builder,
-the Neo4j writer, the store — is production code (spec: "No LLM-gated tests").
-
-Assertions are on the returned dict and on the graph via a direct driver;
-never on the tool's Cypher text.
-"""
 
 import json
 from typing import Any
@@ -30,19 +10,11 @@ from neo4j_graphrag.llm.types import LLMResponse
 
 pytestmark = pytest.mark.integration
 
-# One chunk under the fixed splitter below — chunking is not the subject here.
 _CONTENT = (
     "Schema extension probe. Alpha is a concept; Ann manages a supply risk "
     "and knows Bob."
 )
 
-# The library's extraction JSON shape (verified against the installed
-# neo4j-graphrag ERExtractionTemplate and the Neo4jRelationship model):
-# nodes carry id/label/properties; relationships carry type/start_node_id/
-# end_node_id/properties. Same key names test_failed_chunk_detection.py uses.
-# The payload deliberately spans the base schema (Concept, Person, IS_A) and
-# names NOT in it (Risk, MANAGES, KNOWS) so the pruner has work to do with
-# and without an extension.
 _EXTRACTION = json.dumps(
     {
         "nodes": [
@@ -70,7 +42,6 @@ _EXTENSION = {
 
 
 class _StubLLM(LLMInterface):
-    """Stub LLM that always returns the fixed extraction above."""
 
     def __init__(self) -> None:
         super().__init__(model_name="stub-llm")
@@ -83,7 +54,6 @@ class _StubLLM(LLMInterface):
 
 
 class _StubEmbedder(Embedder):
-    """Inert embedder stub returning a fixed low-dimension vector."""
 
     def embed_query(self, text: str) -> list[float]:
         return [0.0, 0.0, 0.0]
@@ -98,17 +68,6 @@ _FIXED_CHUNK_OVERLAP = 400
 
 
 def _pipeline_factory(llm: LLMInterface):
-    """Build a stubbed-pipeline factory with *llm* wired in.
-
-    Mirrors tests/integration/test_failed_chunk_detection.py's factory, with
-    the one difference this suite needs: a ``schema_config`` kwarg — the
-    effective schema built by add_document from the base schema plus a
-    validated Schema Extension — reaches the real pipeline instead of being
-    discarded. Every component downstream of the stubs (template pipeline,
-    schema merger, pruner, lexical builder, Neo4j writer, the store) is
-    production code. The text splitter is a fixed 2800/400 FixedSizeSplitter
-    so the single-chunk assumption stays pinned.
-    """
 
     def _factory(datasource_id: str, **kwargs: Any) -> Any:
         from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
@@ -133,13 +92,6 @@ def _pipeline_factory(llm: LLMInterface):
 
 
 def _patch_tool_pipeline(monkeypatch: pytest.MonkeyPatch, llm: LLMInterface) -> Any:
-    """Patch the pipeline seam add_document actually resolves.
-
-    add_document.py does ``from simple_rag.graph.pipeline import
-    _get_kg_pipeline``, so the name is bound in the *tool* module's
-    namespace: patch the tool's own binding — deterministic regardless of
-    import order.
-    """
     from simple_rag.tools import add_document as add_document_module
 
     factory = _pipeline_factory(llm)
@@ -149,7 +101,6 @@ def _patch_tool_pipeline(monkeypatch: pytest.MonkeyPatch, llm: LLMInterface) -> 
 
 @pytest.fixture
 def stubbed_factory(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Pipeline factory whose stub extracts the fixed probe payload."""
     return _patch_tool_pipeline(monkeypatch, _StubLLM())
 
 
@@ -159,7 +110,6 @@ def _document_count(graph_driver: Any) -> int:
 
 
 def _document_schema_extension(graph_driver: Any, title: str) -> Any:
-    """The Document node's ``schema_extension`` property (None when absent)."""
     with graph_driver.session(database="neo4j") as session:
         rows = list(
             session.run(
@@ -190,11 +140,6 @@ class TestSchemaExtensionIngestOnRealNeo4j:
         stubbed_factory: Any,
         graph_driver: Any,
     ) -> None:
-        """No extension: the Risk node and the MANAGES/KNOWS relationship
-        types are not in the base schema, so the pipeline prunes them and the
-        response's ``pruned`` report names them — with no
-        ``schema_extension`` key, no property on the Document node, and no
-        Risk node in the graph."""
         from simple_rag.tools.add_document import add_document
 
         result = await add_document(
@@ -209,9 +154,6 @@ class TestSchemaExtensionIngestOnRealNeo4j:
         assert _node_type_counts(pruned).get("Risk") == 1
         rel_types = _rel_type_counts(pruned)
         assert pruned["relationships"] == 2
-        # MANAGES touches the pruned Risk node, so the library records only the
-        # endpoint reason; it is not listed as a separate cause (the Risk node
-        # type already is). KNOWS is the real missing Person-to-Person pattern.
         assert "MANAGES" not in rel_types, f"endpoint-only edge listed as a cause: {rel_types}"
         assert rel_types.get("KNOWS") == 1, f"KNOWS not reported as pruned: {rel_types}"
 
@@ -226,11 +168,6 @@ class TestSchemaExtensionIngestOnRealNeo4j:
         stubbed_factory: Any,
         graph_driver: Any,
     ) -> None:
-        """With the extension declaring Risk, MANAGES, KNOWS and their
-        patterns, the Risk node and both edges land in the real graph; the
-        response echoes the applied extension; the Document node stores it as
-        a JSON string that loads back to the same dict; nothing was pruned
-        (the extension covers everything the stub extracted)."""
         from simple_rag.tools.add_document import add_document
 
         result = await add_document(
@@ -273,9 +210,6 @@ class TestSchemaExtensionIngestOnRealNeo4j:
         stubbed_factory: Any,
         graph_driver: Any,
     ) -> None:
-        """An extension redeclaring base names (the Person node type, the
-        IS_A relationship type) is accepted — the base schema stays
-        authoritative and the merge is additive-only."""
         from simple_rag.tools.add_document import add_document
 
         result = await add_document(
@@ -331,8 +265,6 @@ class TestSchemaExtensionIngestOnRealNeo4j:
         graph_driver: Any,
         extension: dict[str, Any],
     ) -> None:
-        """Every guardrail violation rejects the WHOLE call before anything
-        is ingested: status ``error`` and no Document node in the graph."""
         from simple_rag.tools.add_document import add_document
 
         result = await add_document(
@@ -353,8 +285,6 @@ class TestSchemaExtensionIngestOnRealNeo4j:
         stubbed_factory: Any,
         graph_driver: Any,
     ) -> None:
-        """A node type declared with no pattern is accepted (only relationship
-        types must appear in a pattern); the ingest succeeds."""
         from simple_rag.tools.add_document import add_document
 
         result = await add_document(

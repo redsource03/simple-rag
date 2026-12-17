@@ -1,12 +1,3 @@
-"""Schema Extension: an optional, additive per-call widening of a base Schema.
-
-``add_document`` may pass a ``schema_extension`` with extra node types,
-relationship types and patterns. The base schema stays authoritative: the
-extension can only add, and redeclaring a base name is a harmless no-op.
-
-Validation runs before anything is ingested; any violation raises
-``SchemaExtensionError`` (a ``ValueError``) and the whole call is rejected.
-"""
 
 import re
 from typing import Any, Mapping, Optional
@@ -73,21 +64,6 @@ def _patterns(extension: Mapping[str, Any]) -> list[list[str]]:
 def merge_schema_extension(
     base: Mapping[str, Any], extension: Optional[Mapping[str, Any]]
 ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
-    """Validate *extension* and merge it onto the *base* pipeline schema.
-
-    Args:
-        base: A pipeline schema dict (``node_types``, ``relationship_types``,
-            ``patterns``) as built by ``build_pipeline_config``.
-        extension: The caller's extension, or None/empty for no extension.
-
-    Returns:
-        ``(effective_schema, applied)``. ``applied`` is the normalized
-        extension (all three keys present, deduplicated) or None when no
-        extension was supplied; the base is returned unchanged in that case.
-
-    Raises:
-        SchemaExtensionError: On any guardrail violation.
-    """
     if not extension:
         return dict(base), None
     if not isinstance(extension, Mapping):

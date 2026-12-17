@@ -270,7 +270,6 @@ class TestSearchSuccess:
 
 
 # ---------------------------------------------------------------------------
-# Schema-independent query generation
 # ---------------------------------------------------------------------------
 
 
@@ -293,9 +292,6 @@ class TestSchemaIndependentQueryGeneration:
             assert legacy not in query
 
     def test_datasource_does_not_change_generated_query(self) -> None:
-        """The query is schema-independent: datasource scoping is a query
-        param, not a vocabulary — the query text is identical with or
-        without a datasource_id."""
         _, _, mock_none = _search(query="test")
         _, _, mock_scoped = _search(query="test", datasource_id="tech-architecture")
 
@@ -304,8 +300,6 @@ class TestSchemaIndependentQueryGeneration:
     def test_entity_and_neighbor_types_reach_query_params_not_query_text(
         self,
     ) -> None:
-        """entity_types / neighbor_types are handed to the retriever as
-        query_params (bound parameters), never interpolated into the query."""
         result, mock_retriever, mock_class = _search(
             query="test",
             entity_types=["Risk", "Task"],
@@ -322,8 +316,6 @@ class TestSchemaIndependentQueryGeneration:
         assert result["filters"]["neighbor_types"] == ["Milestone"]
 
     def test_empty_filter_lists_match_nothing_not_everything(self) -> None:
-        """An empty list is passed through as [] (matches nothing); only
-        None means no filter, so filters never widen silently."""
         _, mock_retriever, _ = _search(query="test", entity_types=[], neighbor_types=[])
 
         query_params = mock_retriever.search.call_args.kwargs["query_params"]
@@ -331,9 +323,6 @@ class TestSchemaIndependentQueryGeneration:
         assert query_params["neighbor_types"] == []
 
     def test_unknown_label_does_not_error(self) -> None:
-        """Labels are never validated against any schema: an unknown entity
-        and neighbor label flow through as query params and the search
-        succeeds."""
         result, mock_retriever, _ = _search(
             query="test",
             entity_types=["NoSuchLabel"],
@@ -431,9 +420,6 @@ class TestSearchPlumbing:
         assert query_params["result_limit"] == 3
 
     def test_query_params_always_carry_the_full_contract(self) -> None:
-        """query_params always carries datasource_id, min_score, entity_types,
-        neighbor_types and result_limit — label filters default to None when
-        absent."""
         _, mock_retriever, _ = _search(query="test", top_k=10, limit=3)
 
         query_params = mock_retriever.search.call_args.kwargs["query_params"]

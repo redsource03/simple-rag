@@ -1,17 +1,3 @@
-"""Retrieval query generator.
-
-Pure function from search parameters to retrieval Cypher text. The query is
-independent of any schema vocabulary: entity and neighbor label filters are
-bound as parameters (``$entity_types`` / ``$neighbor_types``), never
-interpolated. Targets the graph shape the ingestion pipeline actually writes
-(neo4j-graphrag 1.24.0 lexical graph defaults):
-
-    (Chunk)-[:FROM_DOCUMENT]->(Document)
-    (Entity)-[:FROM_CHUNK]->(Chunk)
-    (Entity)-[any non-scaffold type *1..max_hops]-(neighbor Entity)
-
-No driver, no I/O: parameters in, query text out.
-"""
 
 import logging
 
@@ -47,55 +33,6 @@ def generate_retrieval_query(
     max_hops: int = 2,
     include_evidence: bool = False,
 ) -> str:
-    """Generate the retrieval Cypher.
-
-    The returned string is a ``retrieval_query`` for VectorCypherRetriever.
-    The vector search base query binds the matched chunk node as ``node``
-    with a ``score`` field; the retrieval query is appended to it. The caller
-    must supply the parameters ``$min_score``, ``$datasource_id``,
-    ``$entity_types`` (list of labels or null), ``$neighbor_types`` (list of
-    labels or null) and ``$result_limit``.
-
-    One row is returned per matched chunk (``chunk_text``, ``document_id``,
-    ``document_title``, ``datasource_id``, ``tags``, ``entities``,
-    ``entities_total``, ``score``), ordered by score and limited by
-    ``$result_limit``. Each row carries a nested ``entities`` list capped at
-    ``_MAX_ENTITIES_PER_CHUNK`` (ordered by connection count, then name), with
-    ``entities_total`` reporting the true count before the cap:
-
-      * the parent Document via ``(node)-[:FROM_DOCUMENT]->(doc)``, with
-        ``$min_score``/``$datasource_id`` filtering (``$datasource_id`` only
-        scopes documents; legacy documents without one still match),
-      * the anchor entities attached to the matched chunk via
-        ``(e:__Entity__)-[:FROM_CHUNK]->(node)``, restricted to
-        ``$entity_types`` when given,
-      * their neighbors: any ``__Entity__`` reached through any relationship
-        type except the scaffold types, over a path of ``__Entity__`` nodes only, up to ``max_hops``, restricted to
-        ``$neighbor_types`` when given. Unknown labels match nothing. When the
-        same neighbor is reachable at several depths only the shortest hops
-        are kept; neighbors are ordered by hops then name and capped at
-        ``_MAX_NEIGHBORS_PER_ENTITY`` per entity.
-
-    The shape is deliberately a single traversal, not a CALL subquery with
-    UNIONed branches: Neo4j 5.x runs CALL subqueries in their own scope and
-    each UNION branch independently, so the base query's ``node``/``score``
-    bindings cannot cross that boundary and ORDER BY after a CALL subquery is
-    a syntax error.
-
-    Args:
-        max_hops: Neighbor traversal depth, clamped to [MIN_HOPS, MAX_HOPS].
-        include_evidence: When true (default false; it multiplies payload size
-            on dense graphs) each connection carries an ``evidence`` snippet
-            (at most ``_EVIDENCE_SNIPPET_CHARS`` characters) taken from the
-            neighbor's own FROM_CHUNK chunk that is most similar to the query,
-            ranked with ``$query_vector`` (the caller must supply it).
-            ``evidence`` is null when the neighbor has no embedded source
-            chunk. The chunk may come from a different document than the
-            matched one, because entities merge by name across documents.
-
-    Returns:
-        The retrieval_query string for VectorCypherRetriever.
-    """
     safe_hops = effective_max_hops(max_hops)
 
     if include_evidence:

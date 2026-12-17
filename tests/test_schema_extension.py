@@ -1,4 +1,3 @@
-"""Unit tests for the Schema Extension merge and its guardrails."""
 
 import pytest
 

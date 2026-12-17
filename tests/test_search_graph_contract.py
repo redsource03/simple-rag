@@ -56,7 +56,6 @@ class TestWriteShapeConstants:
         assert BASE_ENTITY_LABEL == "__Entity__"
 
     def test_shared_scaffold_and_reserved_constants_match_library(self) -> None:
-        """The single shared scaffold set and reserved labels track the library."""
         assert SCAFFOLD_RELATIONSHIP_TYPES == {
             DEFAULT_CHUNK_TO_DOCUMENT_RELATIONSHIP_TYPE,
             DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE,
@@ -102,9 +101,6 @@ class TestEntityWriteShape:
     def test_query_never_requires_base_entity_label_in_traversal(
         self, generated_query: str
     ) -> None:
-        """__Entity__ never appears as a traversal label requirement: the
-        neighbor pattern matches only the base label, and no schema label
-        list gates the traversal."""
         assert f"(:{BASE_ENTITY_LABEL})" not in generated_query
 
     def test_query_strips_base_entity_label_from_entity_type(self, generated_query: str) -> None:
@@ -133,8 +129,6 @@ class TestEntityWriteShape:
 
 
 class TestLabelFiltersBoundAsParameters:
-    """entity_types / neighbor_types reach the query only as bound
-    parameters — never interpolated, never validated against any schema."""
 
     def test_entity_types_bound_as_parameter(self, generated_query: str) -> None:
         assert "WHERE $entity_types IS NULL OR any(l IN labels(e) WHERE l IN $entity_types)" in (
@@ -147,8 +141,6 @@ class TestLabelFiltersBoundAsParameters:
         )
 
     def test_no_schema_labels_interpolated(self, generated_query: str) -> None:
-        """The query text carries no concrete entity/relationship label
-        lists — the generator receives none and interpolates none."""
         assert "Task" not in generated_query
         assert "Milestone" not in generated_query
         assert "CONTAINS|DEPENDS_ON" not in generated_query
@@ -163,9 +155,6 @@ class TestNeighborTraversal:
     def test_traversal_excludes_scaffold_relationship_types(
         self, generated_query: str
     ) -> None:
-        """Neighbors are reached through any relationship type except the
-        lexical-graph scaffold types (the wiring edges never reported as
-        entity neighbors)."""
         scaffold_list = ", ".join(f"'{t}'" for t in sorted(SCAFFOLD_RELATIONSHIP_TYPES))
         assert (
             "none(r IN relationships(path) WHERE type(r) IN ["
@@ -173,7 +162,6 @@ class TestNeighborTraversal:
         )
 
     def test_traversal_depth_follows_max_hops(self) -> None:
-        """The variable-length neighbor pattern spans *1..max_hops, clamped."""
         assert "OPTIONAL MATCH path = (e)-[*1..2]-(neighbor:__Entity__)" in (
             generate_retrieval_query()
         )
@@ -185,10 +173,6 @@ class TestNeighborTraversal:
         )
 
     def test_entity_traversal_anchored_to_matched_chunk(self, generated_query: str) -> None:
-        """The traversal anchors entities to the vector-matched chunk via
-        FROM_CHUNK (the library's write-shape edge) with the __Entity__ base
-        label as source, so typed-neighbor collection is per-chunk, not a
-        graph-wide scan."""
         assert (
             f"(e:{BASE_ENTITY_LABEL})-[:{DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)"
             in generated_query

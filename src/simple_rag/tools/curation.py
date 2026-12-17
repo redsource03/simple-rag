@@ -198,20 +198,17 @@ def validate_identifier(token: str, kind: str) -> str:
 
 
 def _exists_in_graph(cypher: str) -> bool:
-    """True when *cypher* (a ``MATCH ... RETURN 1 LIMIT 1`` probe) finds a row."""
     driver = _get_driver()
     with driver.session(database=Neo4jConfig.from_env().database) as session:
         return session.run(cypher).single() is not None
 
 
 def _node_type_in_graph(node_type: str) -> bool:
-    """True when at least one Entity node carries *node_type* as a label."""
     validate_identifier(node_type, "node_type")
     return _exists_in_graph(f"MATCH (n:{ENTITY_MARKER_LABEL}:{node_type}) RETURN 1 LIMIT 1")
 
 
 def _relationship_type_in_graph(relationship_type: str) -> bool:
-    """True when at least one edge between Entity nodes has *relationship_type*."""
     validate_identifier(relationship_type, "relationship_type")
     return _exists_in_graph(
         f"MATCH (:{ENTITY_MARKER_LABEL})-[r:{relationship_type}]->(:{ENTITY_MARKER_LABEL}) "
@@ -220,11 +217,6 @@ def _relationship_type_in_graph(relationship_type: str) -> bool:
 
 
 def graph_relationship_types() -> list[str]:
-    """Every relationship type token in the graph, scaffold types excluded.
-
-    Used by merge_entity so edges of types that entered through a Schema
-    Extension are reattached rather than dropped with the merged source.
-    """
     driver = _get_driver()
     with driver.session(database=Neo4jConfig.from_env().database) as session:
         rows = list(session.run("CALL db.relationshipTypes() YIELD relationshipType"))
@@ -237,20 +229,6 @@ def graph_relationship_types() -> list[str]:
 
 
 def validate_schema_vocabulary(datasource_id: str, node_type: str, relationship_type: str) -> None:
-    """Validate a Node Type / relationship type pair for curation.
-
-    A type is accepted when it is declared in the base Schema for
-    *datasource_id* or is already used in the graph (so types that entered
-    through a Schema Extension can be curated). "Used in the graph" is
-    deliberately narrow: a Node Type must label an Entity node and a
-    relationship type must connect two Entity nodes, so the scaffold
-    (Document, Chunk, FROM_CHUNK...) can never be curated. A type used
-    nowhere is rejected, which catches typos.
-
-    Raises:
-        ValueError: If the schema is unknown or either token is neither
-            declared in it nor already used in the graph.
-    """
     schema = load_schema(datasource_id)
     if schema is None:
         raise ValueError(f"Schema '{datasource_id}' not found; cannot validate curation target.")

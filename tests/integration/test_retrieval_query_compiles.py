@@ -45,9 +45,6 @@ class TestRetrievalQueryCompilesOnRealServer:
     def test_generated_tail_compiles_with_bound_label_filters(
         self, graph_driver: Any
     ) -> None:
-        """The generated tail binds $entity_types / $neighbor_types as query
-        params; with those params supplied at run time the tail still
-        compiles when appended to the procedure-based base query."""
         tail = generate_retrieval_query()
         composed = NODE_VECTOR_INDEX_QUERY + " " + tail
         with graph_driver.session(database="neo4j") as session:

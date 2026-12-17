@@ -1,4 +1,3 @@
-"""Unit tests for add_document's schema_extension handling and pruned report."""
 
 import asyncio
 from typing import Any

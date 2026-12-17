@@ -1,4 +1,3 @@
-"""The shared scaffold definitions and the query's entity-only traversal."""
 
 from simple_rag.graph.query_generator import generate_retrieval_query
 from simple_rag.graph.scaffold import (

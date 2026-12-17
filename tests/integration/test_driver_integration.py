@@ -21,10 +21,6 @@ from simple_rag.graph.query_generator import generate_retrieval_query
 
 pytestmark = pytest.mark.integration
 
-# Query params bound by the search tool when running the generated query
-# against the seeded Write Shape graph in conftest.seed_write_shape. No
-# label filters: neighbors are unfiltered, so the Milestone neighbor is
-# reported through any non-scaffold relationship.
 _SEED_QUERY_PARAMS: dict[str, Any] = {
     "datasource_id": None,
     "min_score": None,
@@ -190,7 +186,6 @@ class TestGeneratedQueryAgainstSeededGraph:
         assert entity["type"] == "Task"
         assert entity["description"] == seed_write_shape["task_description"]
 
-        # Typed neighbors: any non-scaffold relationship, unfiltered.
         connections = entity["connections"]
         connection_names = {c["name"] for c in connections}
         connection_types = {c["type"] for c in connections}

@@ -1,16 +1,3 @@
-"""search MCP tool — hybrid search with schema-independent graph traversal.
-
-Uses the retrievers to find relevant chunks, then the query generator
-(simple_rag.graph.query_generator) builds a retrieval query targeting the
-graph shape the ingestion pipeline actually writes:
-
-    (Chunk)-[:FROM_DOCUMENT]->(Document)
-    (Entity)-[:FROM_CHUNK]->(Chunk)
-    (Entity)-[any non-scaffold type *1..max_hops]-(neighbor Entity)
-
-The query does not depend on any schema vocabulary, so entities and
-relationships of extended types are retrievable.
-"""
 
 import logging
 import re
