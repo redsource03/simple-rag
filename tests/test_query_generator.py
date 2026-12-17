@@ -18,6 +18,8 @@ import logging
 
 import pytest
 from simple_rag.graph.query_generator import (
+    _EVIDENCE_SNIPPET_CHARS,
+    _MAX_ENTITIES_PER_CHUNK,
     _MAX_NEIGHBORS_PER_ENTITY,
     MAX_HOPS,
     MIN_HOPS,
@@ -266,6 +268,21 @@ class TestNeighborRestriction:
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert f"[0..{_MAX_NEIGHBORS_PER_ENTITY}]" in query
 
+    def test_entity_cap_present(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert f"filtered_entities[0..{_MAX_ENTITIES_PER_CHUNK}]" in query
+        assert "size(filtered_entities) AS entities_total" in query
+
+    def test_order_by_before_entity_collect(self, vocabulary: SchemaVocabulary) -> None:
+        """Entities are ordered by connection count then name on a WITH
+        immediately before the entity collect."""
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        order_by_step = "ORDER BY size(connections) DESC, e.name ASC"
+        assert order_by_step in query
+        before, after = query.split(order_by_step)
+        assert before.rstrip().endswith("WITH node, score, doc, e, connections")
+        assert "}) AS raw_entities" in after
+
     def test_shortest_hop_dedup_via_min_length_path(self, vocabulary: SchemaVocabulary) -> None:
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "min(length(path)) AS hops" in query
@@ -292,11 +309,17 @@ class TestReturnShape:
             "datasource_id",
             "tags",
             "entities",
+            "entities_total",
             "score",
         ]
         return_section = query.split("RETURN")[1].split("ORDER BY")[0]
         for col in expected_columns:
             assert col in return_section
+
+    def test_entities_column_precedes_entities_total(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        return_section = query.split("RETURN")[1].split("ORDER BY")[0]
+        assert return_section.index("entities,") < return_section.index("entities_total")
 
     def test_order_by_score_desc_before_limit(self, vocabulary: SchemaVocabulary) -> None:
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
@@ -329,3 +352,153 @@ class TestParameterBindings:
     def test_no_legacy_limit_param(self, vocabulary: SchemaVocabulary) -> None:
         query = generate_retrieval_query(schema_vocabulary=vocabulary)
         assert "$limit" not in query.replace("$result_limit", "")
+
+
+class TestIncludeEvidence:
+    NEIGHBOR_ORDER_BY = "ORDER BY hops ASC, neighbor.name ASC"
+    HOPS_LINE = "min(length(path)) AS hops"
+
+    def test_evidence_disabled_by_default(self, vocabulary: SchemaVocabulary) -> None:
+        query = generate_retrieval_query(schema_vocabulary=vocabulary)
+        assert "evidence" not in query
+        assert "$query_vector" not in query
+
+    def test_include_evidence_false_matches_default(self, vocabulary: SchemaVocabulary) -> None:
+        default = generate_retrieval_query(schema_vocabulary=vocabulary)
+        explicit = generate_retrieval_query(schema_vocabulary=vocabulary, include_evidence=False)
+        assert default == explicit
+
+    def test_include_evidence_false_omits_evidence_artifacts(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary, include_evidence=False
+        )
+        assert "evidence" not in query
+        assert "$query_vector" not in query
+        assert "vector.similarity.cosine" not in query
+        assert "evidence_chunk" not in query
+
+    def test_include_evidence_true_carries_evidence_snippet(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary, include_evidence=True
+        )
+        snippet = f"evidence: substring(evidence_chunk.text, 0, {_EVIDENCE_SNIPPET_CHARS})"
+        assert snippet in query
+
+    def test_evidence_disabled_keeps_connection_map_shape(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary, include_evidence=False
+        )
+        assert "name: neighbor.name" in query
+        assert "hops: hops" in query
+        assert "AS connections" in query
+
+    def test_evidence_true_keeps_connection_map_shape(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary, include_evidence=True
+        )
+        assert "name: neighbor.name" in query
+        assert "type: [l IN labels(neighbor)" in query
+        assert "hops: hops" in query
+        assert "AS connections" in query
+
+    @pytest.mark.parametrize("include_evidence", [True, False])
+    def test_neighbor_order_by_appears_exactly_once(
+        self, vocabulary: SchemaVocabulary, include_evidence: bool
+    ) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary, include_evidence=include_evidence
+        )
+        assert query.count(self.NEIGHBOR_ORDER_BY) == 1
+
+    @pytest.mark.parametrize("include_evidence", [True, False])
+    def test_neighbor_order_by_follows_hops_line(
+        self, vocabulary: SchemaVocabulary, include_evidence: bool
+    ) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary, include_evidence=include_evidence
+        )
+        hops_index = query.index(self.HOPS_LINE)
+        order_index = query.index(self.NEIGHBOR_ORDER_BY)
+        assert order_index > hops_index
+
+    def test_evidence_reduce_precedes_neighbor_order_by(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary, include_evidence=True
+        )
+        reduce_index = query.index("AS evidence_chunk")
+        order_index = query.index(self.NEIGHBOR_ORDER_BY)
+        assert reduce_index < order_index
+
+    def test_evidence_driven_by_from_chunk_relationship(
+        self, vocabulary: SchemaVocabulary
+    ) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=vocabulary, include_evidence=True
+        )
+        assert "[:FROM_CHUNK]->(nc:Chunk)" in query
+
+    @pytest.mark.parametrize(
+        ("requested", "expected_range"),
+        [
+            (-5, f"{MIN_HOPS}..{MIN_HOPS}"),
+            (0, f"{MIN_HOPS}..{MIN_HOPS}"),
+            (1, "1..1"),
+            (MAX_HOPS, "1..4"),
+            (99, "1..4"),
+        ],
+    )
+    @pytest.mark.parametrize("include_evidence", [True, False])
+    def test_max_hops_clamping_identical_in_both_modes(
+        self,
+        requested: int,
+        expected_range: str,
+        include_evidence: bool,
+    ) -> None:
+        query = generate_retrieval_query(
+            schema_vocabulary=SchemaVocabulary(node_types=["A"], relationship_types=["R"]),
+            max_hops=requested,
+            include_evidence=include_evidence,
+        )
+        assert f"*{expected_range}" in query
+
+    @pytest.mark.parametrize("include_evidence", [True, False])
+    def test_invalid_identifier_rejected_in_both_modes(
+        self, include_evidence: bool
+    ) -> None:
+        vocab = SchemaVocabulary(node_types=["Task; DROP"], relationship_types=["CONTAINS"])
+        with pytest.raises(QueryGenerationError):
+            generate_retrieval_query(
+                schema_vocabulary=vocab, include_evidence=include_evidence
+            )
+
+    @pytest.mark.parametrize("include_evidence", [True, False])
+    def test_invalid_entity_type_rejected_in_both_modes(
+        self, vocabulary: SchemaVocabulary, include_evidence: bool
+    ) -> None:
+        with pytest.raises(QueryGenerationError):
+            generate_retrieval_query(
+                schema_vocabulary=vocabulary,
+                entity_types=["Bad; DROP"],
+                include_evidence=include_evidence,
+            )
+
+    @pytest.mark.parametrize("include_evidence", [True, False])
+    def test_invalid_neighbor_type_rejected_in_both_modes(
+        self, vocabulary: SchemaVocabulary, include_evidence: bool
+    ) -> None:
+        with pytest.raises(QueryGenerationError):
+            generate_retrieval_query(
+                schema_vocabulary=vocabulary,
+                neighbor_types=["Bad; DROP"],
+                include_evidence=include_evidence,
+            )

@@ -432,7 +432,7 @@ async def add_document(
         document_metadata["tags"] = ",".join(tags)
     try:
         # _get_kg_pipeline validates datasource_id via schema_loader internally
-        kg_pipeline = _get_kg_pipeline(datasource_id)
+        kg_pipeline = _get_kg_pipeline(datasource_id, document_title=title)
 
         # Run the knowledge graph pipeline on the text. The title travels as
         # document metadata so the library's lexical graph writes it onto the

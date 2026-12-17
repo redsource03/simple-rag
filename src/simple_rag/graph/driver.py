@@ -12,7 +12,7 @@ from typing import Optional
 from neo4j import GraphDatabase
 from neo4j.exceptions import ClientError, ServiceUnavailable, SessionExpired
 from neo4j_graphrag.exceptions import Neo4jGraphRagError
-from neo4j_graphrag.indexes import create_vector_index
+from neo4j_graphrag.indexes import create_fulltext_index, create_vector_index
 
 from simple_rag.config import Neo4jConfig, ProviderConfig
 from simple_rag.schema_loader import list_schemas
@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 _driver: Optional[GraphDatabase.Driver] = None
 
 _CHUNK_INDEX = "chunk_index"
+_CHUNK_FULLTEXT_INDEX = "chunk_fulltext"
 
 
 def _get_driver() -> GraphDatabase.Driver:
@@ -137,5 +138,28 @@ def ensure_all_indexes(driver: GraphDatabase.Driver) -> None:
                         logger.info("Created vector index '%s'", index_name)
                 else:
                     logger.debug("Vector index '%s' already exists", index_name)
+
+            existing_fulltext = list(
+                session.run(
+                    "SHOW INDEXES WHERE name = $index_name",
+                    index_name=_CHUNK_FULLTEXT_INDEX,
+                )
+            )
+            if not existing_fulltext:
+                try:
+                    create_fulltext_index(
+                        driver,
+                        _CHUNK_FULLTEXT_INDEX,
+                        label="Chunk",
+                        node_properties=["text"],
+                    )
+                except Neo4jGraphRagError:
+                    logger.warning(
+                        "Failed to create fulltext index '%s'", _CHUNK_FULLTEXT_INDEX, exc_info=True
+                    )
+                else:
+                    logger.info("Created fulltext index '%s'", _CHUNK_FULLTEXT_INDEX)
+            else:
+                logger.debug("Fulltext index '%s' already exists", _CHUNK_FULLTEXT_INDEX)
     except (ServiceUnavailable, SessionExpired, ClientError, Neo4jGraphRagError):
         logger.warning("Failed to ensure vector indexes", exc_info=True)

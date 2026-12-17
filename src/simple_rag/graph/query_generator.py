@@ -34,6 +34,8 @@ MIN_HOPS = 1
 MAX_HOPS = 4
 
 _MAX_NEIGHBORS_PER_ENTITY = 10
+_MAX_ENTITIES_PER_CHUNK = 15
+_EVIDENCE_SNIPPET_CHARS = 240
 
 
 class QueryGenerationError(ValueError):
@@ -132,6 +134,7 @@ def generate_retrieval_query(
     max_hops: int = 2,
     entity_types: Optional[Sequence[str]] = None,
     neighbor_types: Optional[Sequence[str]] = None,
+    include_evidence: bool = False,
 ) -> str:
     """Generate the retrieval Cypher for a schema's vocabulary.
 
@@ -141,10 +144,13 @@ def generate_retrieval_query(
 
     The query is a single-branch traversal ending in the shared RETURN shape
     (``chunk_text``, ``document_id``, ``document_title``, ``datasource_id``,
-    ``tags``, ``entities``, ``score``) followed by ``ORDER BY score DESC
+    ``tags``, ``entities``, ``entities_total``, ``score``) followed by
+    ``ORDER BY score DESC
     LIMIT $result_limit``. One row is returned per matched chunk; each row
-    carries a nested ``entities`` list, and each entity carries a nested
-    ``connections`` list of its neighbors:
+    carries a nested ``entities`` list capped at ``_MAX_ENTITIES_PER_CHUNK``
+    (ordered by connection count, then name), with ``entities_total``
+    reporting the true number of entities before the cap, and each entity
+    carries a nested ``connections`` list of its neighbors:
 
       * the parent Document via ``(node)-[:FROM_DOCUMENT]->(doc)``, with
         ``$min_score``/``$datasource_id`` filtering (legacy documents
@@ -176,6 +182,15 @@ def generate_retrieval_query(
             reached from the anchor entities; defaults to all schema
             node_types. Unknown labels are logged as warnings but passed
             through unchanged.
+        include_evidence: When true (default false; it multiplies payload size
+            on dense graphs) each connection carries an
+            ``evidence`` snippet (at most ``_EVIDENCE_SNIPPET_CHARS``
+            characters) taken from the neighbor's own FROM_CHUNK chunk that is
+            most similar to the query, ranked with ``$query_vector`` (the
+            caller must supply it). ``evidence`` is null when the neighbor has
+            no embedded source chunk. The chunk may come from a different
+            document than the matched one, because entities merge by name
+            across documents.
 
     Returns:
         The retrieval_query string for VectorCypherRetriever.
@@ -210,6 +225,19 @@ def generate_retrieval_query(
         safe_hops,
     )
 
+    if include_evidence:
+        evidence_step = f"""WITH node, score, doc, e, neighbor, hops,
+     reduce(best = null, c IN [(neighbor)-[:{_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(nc:Chunk) | nc] |
+         CASE WHEN best IS NULL
+                   OR vector.similarity.cosine(c.embedding, $query_vector)
+                      > vector.similarity.cosine(best.embedding, $query_vector)
+              THEN c ELSE best END) AS evidence_chunk
+ORDER BY hops ASC, neighbor.name ASC"""
+        evidence_field = f",\n         evidence: substring(evidence_chunk.text, 0, {_EVIDENCE_SNIPPET_CHARS})"
+    else:
+        evidence_step = "ORDER BY hops ASC, neighbor.name ASC"
+        evidence_field = ""
+
     return f"""
 OPTIONAL MATCH (node)-[:FROM_DOCUMENT]->(doc:Document)
 
@@ -226,14 +254,17 @@ WHERE neighbor <> e
   AND any(l IN labels(neighbor) WHERE l IN [{neighbor_label_list}])
 
 WITH node, score, doc, e, neighbor, min(length(path)) AS hops
-ORDER BY hops ASC, neighbor.name ASC
+{evidence_step}
 
 WITH node, score, doc, e,
      [c IN collect(CASE WHEN neighbor IS NULL THEN NULL ELSE {{
          name: neighbor.name,
          type: [l IN labels(neighbor) WHERE NOT l IN ["__Entity__", "__KGBuilder__"]][0],
-         hops: hops
+         hops: hops{evidence_field}
      }} END) WHERE c IS NOT NULL AND c.name IS NOT NULL][0..{_MAX_NEIGHBORS_PER_ENTITY}] AS connections
+
+WITH node, score, doc, e, connections
+ORDER BY size(connections) DESC, e.name ASC
 
 WITH node, score, doc,
      collect({{
@@ -244,7 +275,11 @@ WITH node, score, doc,
      }}) AS raw_entities
 
 WITH node, score, doc,
-     [x IN raw_entities WHERE x.name IS NOT NULL] AS entities
+     [x IN raw_entities WHERE x.name IS NOT NULL] AS filtered_entities
+
+WITH node, score, doc,
+     size(filtered_entities) AS entities_total,
+     filtered_entities[0..{_MAX_ENTITIES_PER_CHUNK}] AS entities
 
 RETURN node.text AS chunk_text,
        doc.document_id AS document_id,
@@ -252,6 +287,7 @@ RETURN node.text AS chunk_text,
        doc.datasource_id AS datasource_id,
        doc.tags AS tags,
        entities,
+       entities_total,
        score
 ORDER BY score DESC
 LIMIT $result_limit

@@ -31,7 +31,7 @@ src/simple_rag/
 | Tool | Description |
 |------|-------------|
 | `add_document` | Add a document to the knowledge graph via SimpleKGPipeline |
-| `search` | Semantic vector search with configurable graph traversal hops |
+| `search` | Hybrid retrieval (vector + keyword fulltext fusion, default) or vector-only, with configurable graph traversal hops and optional neighbor evidence snippets |
 | `list_schemas` | List available predefined knowledge-graph schemas |
 
 ## Setup

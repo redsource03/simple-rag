@@ -10,8 +10,10 @@ import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
+from neo4j_graphrag.embeddings import OpenAIEmbeddings
 from simple_rag.config import ProviderConfig
 from simple_rag.llm import factory
+from simple_rag.llm.query_embedder import QueryPrefixEmbedder
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -38,6 +40,7 @@ def _make_mock_provider(
     mock.embedding_base_url = ""
     mock.embedding_api_key = "test-key"
     mock.embedding_dimension = 1536
+    mock.embedding_query_prefix = ""
     mock.openai_base_url = ""
     mock.openai_api_key = "test-key"
     mock.ollama_base_url = "http://localhost:11434"
@@ -118,3 +121,26 @@ class TestGetEmbedder:
         with patch.object(ProviderConfig, "from_env", return_value=mock_provider):
             with pytest.raises(ValueError):
                 factory._get_embedder()
+
+
+# ---------------------------------------------------------------------------
+# _get_query_embedder
+# ---------------------------------------------------------------------------
+
+
+class TestGetQueryEmbedder:
+    def test_without_prefix_returns_plain_embedder(self) -> None:
+        mock_provider = _make_mock_provider(embedding_provider="openai")
+        mock_provider.embedding_query_prefix = ""
+        with patch.object(ProviderConfig, "from_env", return_value=mock_provider):
+            embedder = factory._get_query_embedder()
+        assert isinstance(embedder, OpenAIEmbeddings)
+
+    def test_with_prefix_returns_QueryPrefixEmbedder(self) -> None:
+        mock_provider = _make_mock_provider(embedding_provider="openai")
+        mock_provider.embedding_query_prefix = "Instruct: q\nQuery: "
+        with patch.object(ProviderConfig, "from_env", return_value=mock_provider):
+            embedder = factory._get_query_embedder()
+        assert isinstance(embedder, QueryPrefixEmbedder)
+        assert embedder._prefix == "Instruct: q\nQuery: "
+        assert isinstance(embedder._inner, OpenAIEmbeddings)

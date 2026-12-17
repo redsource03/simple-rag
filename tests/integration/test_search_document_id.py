@@ -114,7 +114,7 @@ def _stub_search_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
     """Route the search tool's embedder at the stub (the container has no
     real embedding model); the vector index and the query vectors then
     agree on the configured provider dimension."""
-    monkeypatch.setattr("simple_rag.tools.search._get_embedder", lambda: _StubEmbedder())
+    monkeypatch.setattr("simple_rag.tools.search._get_query_embedder", lambda: _StubEmbedder())
 
 
 class TestSearchSurfacesDocumentId:

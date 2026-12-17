@@ -34,11 +34,14 @@ class IndexesMocks:
         driver: The mocked Neo4j driver handed to ensure_all_indexes().
         list_schemas_patch: Context manager patching driver.list_schemas.
         create_index_patch: Context manager patching driver.create_vector_index.
+        create_fulltext_index_patch: Context manager patching
+            driver.create_fulltext_index.
     """
 
     driver: MagicMock
     list_schemas_patch: Any
     create_index_patch: Any
+    create_fulltext_index_patch: Any
 
 
 @pytest.fixture
@@ -49,7 +52,7 @@ def indexes_mocks():
     returns an ``IndexesMocks`` bundle. The mock driver's session answers
     SHOW INDEXES per index name: names in ``existing_index_names`` report as
     present, everything else as absent. Tests only assert on list_schemas /
-    create_vector_index.
+    create_vector_index / create_fulltext_index.
     """
 
     def _make(
@@ -70,6 +73,7 @@ def indexes_mocks():
             driver=mock_driver,
             list_schemas_patch=patch.object(driver, "list_schemas", return_value=schemas),
             create_index_patch=patch.object(driver, "create_vector_index"),
+            create_fulltext_index_patch=patch.object(driver, "create_fulltext_index"),
         )
 
     return _make
@@ -459,3 +463,59 @@ class TestEnsureAllIndexes:
 
         created_names = [call.args[1] for call in MockCreateIndex.call_args_list]
         assert created_names == ["chunk_index", "alpha_index", "beta_index"]
+
+
+# ---------------------------------------------------------------------------
+# ensure_all_indexes — chunk_fulltext fulltext index
+# ---------------------------------------------------------------------------
+
+
+class TestEnsureChunkFulltextIndex:
+    def test_fulltext_index_created_when_missing(self, indexes_mocks) -> None:
+        """chunk_fulltext is created via create_fulltext_index when absent."""
+        mocks = indexes_mocks([])
+        with (
+            mocks.list_schemas_patch,
+            mocks.create_index_patch,
+            mocks.create_fulltext_index_patch as MockCreateFulltext,
+        ):
+            driver.ensure_all_indexes(mocks.driver)
+
+            MockCreateFulltext.assert_called_once()
+            call_args = MockCreateFulltext.call_args
+            assert call_args.args[0] is mocks.driver
+            assert call_args.args[1] == driver._CHUNK_FULLTEXT_INDEX
+            assert call_args.kwargs["label"] == "Chunk"
+            assert call_args.kwargs["node_properties"] == ["text"]
+
+    def test_fulltext_index_skipped_when_present(self, indexes_mocks) -> None:
+        """create_fulltext_index is not called when chunk_fulltext exists."""
+        mocks = indexes_mocks([], existing_index_names=["chunk_fulltext"])
+        with (
+            mocks.list_schemas_patch,
+            mocks.create_index_patch,
+            mocks.create_fulltext_index_patch as MockCreateFulltext,
+        ):
+            driver.ensure_all_indexes(mocks.driver)
+
+            MockCreateFulltext.assert_not_called()
+
+    def test_fulltext_creation_failure_only_warns(self, indexes_mocks, caplog) -> None:
+        """A Neo4jGraphRagError on fulltext creation warns without crashing
+        and does not affect the vector index path."""
+        mocks = indexes_mocks([])
+        with (
+            mocks.list_schemas_patch,
+            mocks.create_index_patch as MockCreateIndex,
+            patch.object(
+                driver,
+                "create_fulltext_index",
+                side_effect=Neo4jIndexError("Neo4j fulltext index creation failed: Forbidden"),
+            ),
+        ):
+            with caplog.at_level("WARNING"):
+                driver.ensure_all_indexes(mocks.driver)
+
+            assert "Failed to create fulltext index 'chunk_fulltext'" in caplog.text
+            MockCreateIndex.assert_called_once()
+            assert MockCreateIndex.call_args_list[0].args[1] == "chunk_index"

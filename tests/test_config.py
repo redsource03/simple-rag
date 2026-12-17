@@ -14,6 +14,7 @@ import pytest
 from simple_rag import config as config_module
 from simple_rag.config import (
     AppConfig,
+    ChunkingConfig,
     MCPConfig,
     Neo4jConfig,
     ProviderConfig,
@@ -25,12 +26,16 @@ from simple_rag.config import (
 # .env or shell exports — the defaults under test are the code's own
 # fallbacks, not the deployed environment.
 _CONFIG_ENV_VARS = (
+    "CHUNK_OVERLAP",
+    "CHUNK_SIZE",
+    "CHUNK_SPLITTER",
     "DEBUG",
     "EMBEDDING_API_KEY",
     "EMBEDDING_BASE_URL",
     "EMBEDDING_DIMENSION",
     "EMBEDDING_MODEL",
     "EMBEDDING_PROVIDER",
+    "EMBEDDING_QUERY_PREFIX",
     "LLM_API_KEY",
     "LLM_BASE_URL",
     "LLM_MAX_TOKENS",
@@ -181,6 +186,15 @@ class TestProviderConfig:
         assert config.is_openai() is True
         assert config.is_ollama() is False
 
+    def test_embedding_query_prefix_defaults_empty(self) -> None:
+        assert ProviderConfig().embedding_query_prefix == ""
+
+    def test_embedding_query_prefix_from_env(
+        self, monkeypatch: "pytest.MonkeyPatch"
+    ) -> None:
+        monkeypatch.setenv("EMBEDDING_QUERY_PREFIX", "Instruct: q\nQuery: ")
+        assert ProviderConfig.from_env().embedding_query_prefix == "Instruct: q\nQuery: "
+
 
 # ---------------------------------------------------------------------------
 # MCPConfig
@@ -211,6 +225,32 @@ class TestMCPConfig:
 
 
 # ---------------------------------------------------------------------------
+# ChunkingConfig
+# ---------------------------------------------------------------------------
+
+
+class TestChunkingConfig:
+    def test_defaults(self) -> None:
+        config = ChunkingConfig()
+        assert config.splitter == "structure"
+        assert config.chunk_size == 1000
+        assert config.chunk_overlap == 120
+
+    def test_from_env_respects_env(self, monkeypatch: "pytest.MonkeyPatch") -> None:
+        monkeypatch.setenv("CHUNK_SPLITTER", "fixed")
+        monkeypatch.setenv("CHUNK_SIZE", "512")
+        monkeypatch.setenv("CHUNK_OVERLAP", "64")
+        config = ChunkingConfig.from_env()
+        assert config.splitter == "fixed"
+        assert config.chunk_size == 512
+        assert config.chunk_overlap == 64
+
+    def test_invalid_splitter_raises(self) -> None:
+        with pytest.raises(ValueError, match="CHUNK_SPLITTER"):
+            ChunkingConfig(splitter="semantic")
+
+
+# ---------------------------------------------------------------------------
 # AppConfig
 # ---------------------------------------------------------------------------
 
@@ -234,6 +274,8 @@ class TestAppConfig:
         assert d["application"]["version"] == "0.1.0"
         assert d["provider"]["llm_provider"] == "ollama"
         assert d["provider"]["embedding_provider"] == "ollama"
+        assert "chunking" in d
+        assert d["chunking"] == {"splitter": "structure", "chunk_size": 1000, "chunk_overlap": 120}
 
     def test_to_dict_serializable(self) -> None:
         config = AppConfig()
