@@ -28,8 +28,9 @@ from neo4j_graphrag.components.types import (
 )
 from neo4j_graphrag.schema import BASE_ENTITY_LABEL
 from simple_rag.graph.query_generator import generate_retrieval_query
-from simple_rag.schema_extension import (
+from simple_rag.graph.scaffold import (
     ENTITY_MARKER_LABEL,
+    FROM_CHUNK_RELATIONSHIP_TYPE,
     RESERVED_LABELS,
     SCAFFOLD_RELATIONSHIP_TYPES,
     node_type_label_cypher,
@@ -62,6 +63,7 @@ class TestWriteShapeConstants:
             DEFAULT_NEXT_CHUNK_RELATIONSHIP_TYPE,
         }
         assert ENTITY_MARKER_LABEL == BASE_ENTITY_LABEL
+        assert FROM_CHUNK_RELATIONSHIP_TYPE == DEFAULT_NODE_TO_CHUNK_RELATIONSHIP_TYPE
         assert {DEFAULT_DOCUMENT_NODE_LABEL, DEFAULT_CHUNK_NODE_LABEL, BASE_ENTITY_LABEL} <= RESERVED_LABELS
 
 

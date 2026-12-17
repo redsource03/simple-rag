@@ -33,8 +33,8 @@ from fastmcp import FastMCP
 
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
+from simple_rag.graph.scaffold import SCAFFOLD_RELATIONSHIP_TYPES
 from simple_rag.tools.curation import (
-    SCAFFOLD_RELATIONSHIP_TYPES,
     fetch_candidate_pool,
     find_entities_by_identity,
     graph_relationship_types,
@@ -76,14 +76,14 @@ def _reattach_relationship_types() -> list[str]:
 
     The union of the typed vocabulary across ALL loaded Schemas plus every
     relationship type already in the graph (types that entered through a
-    Schema Extension), scaffold types excluded: ``upsert_relationship`` validates tokens per
-    ``datasource_id``, not per endpoint type, so a source entity may carry
-    an edge whose type belongs to a Schema that never declares the
-    survivor's Node Type (e.g. a default-schema ``Concept`` carrying a
-    project-plan ``CONTAINS`` edge). Bounding the scan by the survivor's
-    label would silently drop exactly those edges when the source is
-    DETACH DELETEd; scanning the full union makes the drop impossible by
-    construction.
+    Schema Extension), scaffold types excluded: ``upsert_relationship``
+    validates tokens per ``datasource_id``, not per endpoint type, so a
+    source entity may carry an edge whose type belongs to a Schema that
+    never declares the survivor's Node Type (e.g. a default-schema
+    ``Concept`` carrying a project-plan ``CONTAINS`` edge). Bounding the
+    scan by the survivor's label would silently drop exactly those edges
+    when the source is DETACH DELETEd; scanning the full union makes the
+    drop impossible by construction.
     """
     from simple_rag.schema_loader import list_schemas
 

@@ -44,10 +44,10 @@ from simple_rag.tools.add_document import (
     _DETECTION_QUERY,
     _DOCUMENT_LABEL,
     _EXTRACTOR_COMPONENT,
-    _LEXICAL_NODE_LABELS,
-    SCAFFOLD_RELATIONSHIP_TYPES,
     _extraction_store,
 )
+from simple_rag.graph.scaffold import LEXICAL_NODE_LABELS as _LEXICAL_NODE_LABELS
+from simple_rag.graph.scaffold import SCAFFOLD_RELATIONSHIP_TYPES
 
 _DETECTION_QUERY_LABELS = frozenset({_DOCUMENT_LABEL, _CHUNK_LABEL})
 _DETECTION_QUERY_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK"})

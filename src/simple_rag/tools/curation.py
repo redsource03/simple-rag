@@ -46,11 +46,12 @@ from typing import Any, Awaitable, Callable, Optional
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.llm.factory import _get_llm
-from simple_rag.schema_extension import (
-    IDENTIFIER_PATTERN,
+from simple_rag.graph.scaffold import (
+    ENTITY_MARKER_LABEL,
     SCAFFOLD_RELATIONSHIP_TYPES,
     node_type_label_cypher,
 )
+from simple_rag.schema_extension import IDENTIFIER_PATTERN
 from simple_rag.schema_loader import load_schema
 
 logger = logging.getLogger(__name__)
@@ -196,24 +197,26 @@ def validate_identifier(token: str, kind: str) -> str:
     return token
 
 
+def _exists_in_graph(cypher: str) -> bool:
+    """True when *cypher* (a ``MATCH ... RETURN 1 LIMIT 1`` probe) finds a row."""
+    driver = _get_driver()
+    with driver.session(database=Neo4jConfig.from_env().database) as session:
+        return session.run(cypher).single() is not None
+
+
 def _node_type_in_graph(node_type: str) -> bool:
     """True when at least one Entity node carries *node_type* as a label."""
     validate_identifier(node_type, "node_type")
-    driver = _get_driver()
-    with driver.session(database=Neo4jConfig.from_env().database) as session:
-        record = session.run(f"MATCH (n:__Entity__:{node_type}) RETURN 1 LIMIT 1").single()
-        return record is not None
+    return _exists_in_graph(f"MATCH (n:{ENTITY_MARKER_LABEL}:{node_type}) RETURN 1 LIMIT 1")
 
 
 def _relationship_type_in_graph(relationship_type: str) -> bool:
     """True when at least one edge between Entity nodes has *relationship_type*."""
     validate_identifier(relationship_type, "relationship_type")
-    driver = _get_driver()
-    with driver.session(database=Neo4jConfig.from_env().database) as session:
-        record = session.run(
-            f"MATCH (:__Entity__)-[r:{relationship_type}]->(:__Entity__) RETURN 1 LIMIT 1"
-        ).single()
-        return record is not None
+    return _exists_in_graph(
+        f"MATCH (:{ENTITY_MARKER_LABEL})-[r:{relationship_type}]->(:{ENTITY_MARKER_LABEL}) "
+        "RETURN 1 LIMIT 1"
+    )
 
 
 def graph_relationship_types() -> list[str]:
@@ -238,8 +241,11 @@ def validate_schema_vocabulary(datasource_id: str, node_type: str, relationship_
 
     A type is accepted when it is declared in the base Schema for
     *datasource_id* or is already used in the graph (so types that entered
-    through a Schema Extension can be curated). A type used nowhere is
-    rejected, which catches typos.
+    through a Schema Extension can be curated). "Used in the graph" is
+    deliberately narrow: a Node Type must label an Entity node and a
+    relationship type must connect two Entity nodes, so the scaffold
+    (Document, Chunk, FROM_CHUNK...) can never be curated. A type used
+    nowhere is rejected, which catches typos.
 
     Raises:
         ValueError: If the schema is unknown or either token is neither
@@ -265,7 +271,7 @@ def validate_schema_vocabulary(datasource_id: str, node_type: str, relationship_
 
 
 _CANDIDATE_POOL_QUERY = f"""
-MATCH (e:__Entity__)
+MATCH (e:{ENTITY_MARKER_LABEL})
 WHERE e.name IS NOT NULL
 WITH e, {_cypher_normalized_name("e.name")} AS norm
 WHERE norm <> ''

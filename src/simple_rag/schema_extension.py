@@ -11,24 +11,11 @@ Validation runs before anything is ingested; any violation raises
 import re
 from typing import Any, Mapping, Optional
 
+from simple_rag.graph.scaffold import RESERVED_LABELS, SCAFFOLD_RELATIONSHIP_TYPES
+
 MAX_NODE_TYPES = 10
 MAX_RELATIONSHIP_TYPES = 10
 MAX_PATTERNS = 20
-
-ENTITY_MARKER_LABEL = "__Entity__"
-KG_BUILDER_LABEL = "__KGBuilder__"
-RESERVED_LABELS = frozenset({"Document", "Chunk", ENTITY_MARKER_LABEL, KG_BUILDER_LABEL})
-SCAFFOLD_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK"})
-
-SCAFFOLD_CYPHER_LIST = ", ".join(f"'{t}'" for t in sorted(SCAFFOLD_RELATIONSHIP_TYPES))
-
-
-def node_type_label_cypher(variable: str) -> str:
-    """Cypher expression yielding an entity's schema label (marker labels excluded)."""
-    return (
-        f"[l IN labels({variable}) "
-        f"WHERE NOT l IN ['{ENTITY_MARKER_LABEL}', '{KG_BUILDER_LABEL}']][0]"
-    )
 
 _ALLOWED_KEYS = frozenset({"node_types", "relationship_types", "patterns"})
 IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")
@@ -42,12 +29,17 @@ def _fail(reason: str) -> SchemaExtensionError:
     return SchemaExtensionError(f"Invalid schema_extension: {reason}")
 
 
-def _names(extension: Mapping[str, Any], key: str, kind: str) -> list[str]:
+def _optional_list(extension: Mapping[str, Any], key: str, expected: str) -> list[Any]:
     raw = extension.get(key)
     if raw is None:
         return []
     if not isinstance(raw, list):
-        raise _fail(f"'{key}' must be a list of strings.")
+        raise _fail(f"'{key}' must be a list of {expected}.")
+    return raw
+
+
+def _names(extension: Mapping[str, Any], key: str, kind: str) -> list[str]:
+    raw = _optional_list(extension, key, "strings")
     names: list[str] = []
     for entry in raw:
         if not isinstance(entry, str) or not IDENTIFIER_PATTERN.fullmatch(entry):
@@ -61,11 +53,7 @@ def _names(extension: Mapping[str, Any], key: str, kind: str) -> list[str]:
 
 
 def _patterns(extension: Mapping[str, Any]) -> list[list[str]]:
-    raw = extension.get("patterns")
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise _fail("'patterns' must be a list of [source, relationship, target] triples.")
+    raw = _optional_list(extension, "patterns", "[source, relationship, target] triples")
     patterns: list[list[str]] = []
     for i, pattern in enumerate(raw):
         if (

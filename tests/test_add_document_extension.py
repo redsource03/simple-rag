@@ -4,6 +4,7 @@ import asyncio
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from neo4j_graphrag.components.graph_pruning import PruningReason
 from simple_rag.tools.add_document import _build_pruned_report, _read_pruned, add_document
 
 _BASE = {
@@ -32,7 +33,7 @@ def test_pruned_report_counts_distinct_types() -> None:
 
 def test_pruned_report_skips_endpoint_only_causes() -> None:
     report = _build_pruned_report(
-        _stats(["Risk"], [("OWNS", "INVALID_START_OR_END_NODE"), ("OWNS", "PruningReason.INVALID_START_OR_END_NODE")])
+        _stats(["Risk"], [("OWNS", "INVALID_START_OR_END_NODE"), ("OWNS", PruningReason.INVALID_START_OR_END_NODE)])
     )
     assert report["relationships"] == 2
     assert report["relationship_types"] == []
@@ -58,7 +59,7 @@ def test_read_pruned_failure_yields_zeros() -> None:
     pipeline = MagicMock()
     pipeline.runner.pipeline.store.all.side_effect = RuntimeError("gone")
     result = MagicMock(run_id="r")
-    assert _read_pruned(pipeline, result)["nodes"] == 0
+    assert _read_pruned(pipeline, result, "ds")["nodes"] == 0
 
 
 def test_read_pruned_reads_store() -> None:
@@ -66,7 +67,7 @@ def test_read_pruned_reads_store() -> None:
     pipeline.runner.pipeline.store.all.return_value = {
         "r:pruner": {"pruning_stats": _stats(["Risk"], [])}
     }
-    report = _read_pruned(pipeline, MagicMock(run_id="r"))
+    report = _read_pruned(pipeline, MagicMock(run_id="r"), "ds")
     assert report["node_types"] == [{"type": "Risk", "count": 1}]
 
 

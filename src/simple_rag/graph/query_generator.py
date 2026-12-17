@@ -15,16 +15,14 @@ No driver, no I/O: parameters in, query text out.
 
 import logging
 
-from simple_rag.schema_extension import SCAFFOLD_CYPHER_LIST, node_type_label_cypher
+from simple_rag.graph.scaffold import (
+    ENTITY_MARKER_LABEL,
+    FROM_CHUNK_RELATIONSHIP_TYPE,
+    SCAFFOLD_CYPHER_LIST,
+    node_type_label_cypher,
+)
 
 logger = logging.getLogger(__name__)
-
-# Write-shape constants the pipeline (neo4j-graphrag 1.24.0 lexical graph)
-# writes; FROM_CHUNK is the edge tying an entity node back to its chunk, so
-# the generated query anchors entity traversal to the vector-matched node
-# through it.
-_NODE_TO_CHUNK_RELATIONSHIP_TYPE = "FROM_CHUNK"
-
 
 MIN_HOPS = 1
 MAX_HOPS = 4
@@ -72,7 +70,7 @@ def generate_retrieval_query(
         ``(e:__Entity__)-[:FROM_CHUNK]->(node)``, restricted to
         ``$entity_types`` when given,
       * their neighbors: any ``__Entity__`` reached through any relationship
-        type except the scaffold types, up to ``max_hops``, restricted to
+        type except the scaffold types, over a path of ``__Entity__`` nodes only, up to ``max_hops``, restricted to
         ``$neighbor_types`` when given. Unknown labels match nothing. When the
         same neighbor is reachable at several depths only the shortest hops
         are kept; neighbors are ordered by hops then name and capped at
@@ -102,7 +100,7 @@ def generate_retrieval_query(
 
     if include_evidence:
         evidence_step = f"""WITH node, score, doc, e, neighbor, hops,
-     reduce(best = null, c IN [(neighbor)-[:{_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(nc:Chunk) | nc] |
+     reduce(best = null, c IN [(neighbor)-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]->(nc:Chunk) | nc] |
          CASE WHEN best IS NULL
                    OR vector.similarity.cosine(c.embedding, $query_vector)
                       > vector.similarity.cosine(best.embedding, $query_vector)
@@ -121,11 +119,12 @@ WHERE ($min_score IS NULL OR score >= $min_score)
   AND ($datasource_id IS NULL OR doc IS NULL OR doc.datasource_id IS NULL
        OR doc.datasource_id = $datasource_id)
 
-OPTIONAL MATCH (e:__Entity__)-[:{_NODE_TO_CHUNK_RELATIONSHIP_TYPE}]->(node)
+OPTIONAL MATCH (e:{ENTITY_MARKER_LABEL})-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]->(node)
 WHERE $entity_types IS NULL OR any(l IN labels(e) WHERE l IN $entity_types)
 
-OPTIONAL MATCH path = (e)-[*1..{safe_hops}]-(neighbor:__Entity__)
+OPTIONAL MATCH path = (e)-[*1..{safe_hops}]-(neighbor:{ENTITY_MARKER_LABEL})
 WHERE neighbor <> e
+  AND all(n IN nodes(path) WHERE n:{ENTITY_MARKER_LABEL})
   AND none(r IN relationships(path) WHERE type(r) IN [{SCAFFOLD_CYPHER_LIST}])
   AND ($neighbor_types IS NULL OR any(l IN labels(neighbor) WHERE l IN $neighbor_types))
 

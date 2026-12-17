@@ -27,13 +27,15 @@ from neo4j_graphrag.components.graph_pruning import PruningReason
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.graph.pipeline import _get_kg_pipeline
-from simple_rag.schema_extension import (
+from simple_rag.graph.scaffold import (
     ENTITY_MARKER_LABEL,
+    FROM_CHUNK_RELATIONSHIP_TYPE,
+    LEXICAL_NODE_LABELS,
     SCAFFOLD_CYPHER_LIST,
     SCAFFOLD_RELATIONSHIP_TYPES,
-    merge_schema_extension,
     node_type_label_cypher,
 )
+from simple_rag.schema_extension import merge_schema_extension
 from simple_rag.schema_loader import build_pipeline_config
 from simple_rag.tools.curation import write_transaction_timeout
 
@@ -54,7 +56,6 @@ _mcp_server: Optional[FastMCP] = None
 # mirroring is pinned by contract tests in
 # tests/test_add_document_contract.py, which fail loudly on upgrade drift.
 _EXTRACTOR_COMPONENT = "extractor"
-_LEXICAL_NODE_LABELS = frozenset({"Document", "Chunk"})
 
 _CHUNK_LABEL = "Chunk"
 _DOCUMENT_LABEL = "Document"
@@ -63,16 +64,16 @@ _CHUNK_INDEX_PROPERTY = "index"
 
 _TEXT_PREVIEW_LIMIT = 200
 
-_DETECTION_QUERY = """
-MATCH (d:Document {document_id: $document_id})<-[:FROM_DOCUMENT]-(c:Chunk)
+_DETECTION_QUERY = f"""
+MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)
 RETURN c.index AS chunk_index,
        c.text AS chunk_text,
-       count { (c)<-[:FROM_CHUNK]-() } AS inbound_entity_edges
+       count {{ (c)<-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]-() }} AS inbound_entity_edges
 ORDER BY chunk_index
 """
 
 _DELTA_QUERY = f"""
-MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:FROM_CHUNK]-(e:{ENTITY_MARKER_LABEL})
+MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]-(e:{ENTITY_MARKER_LABEL})
 WITH collect(DISTINCT e) AS entities
 UNWIND entities AS entity
 WITH entities, entity
@@ -95,7 +96,7 @@ _STRIP_BUILDER_CHUNK_SIZE = 5000
 
 _PRUNER_COMPONENT = "pruner"
 _PRUNED_TOP_N = 10
-_ENDPOINT_PRUNED_REASON = PruningReason.INVALID_START_OR_END_NODE.value
+_ENDPOINT_PRUNED_REASON = PruningReason.INVALID_START_OR_END_NODE
 
 
 def _build_graph_delta(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
@@ -334,7 +335,7 @@ def _count_extraction(
         entity_nodes = [
             node
             for node in nodes
-            if (node.get("label") if isinstance(node, dict) else None) not in _LEXICAL_NODE_LABELS
+            if (node.get("label") if isinstance(node, dict) else None) not in LEXICAL_NODE_LABELS
         ]
         entities = len(entity_nodes)
         rels = (extracted or {}).get("relationships") or []
@@ -368,15 +369,16 @@ def _top_counts(counter: dict[str, int]) -> list[dict[str, Any]]:
 
 
 def _is_endpoint_pruned(item: dict[str, Any]) -> bool:
-    return str(item.get("pruned_reason")).rsplit(".", 1)[-1] == _ENDPOINT_PRUNED_REASON
+    return item.get("pruned_reason") == _ENDPOINT_PRUNED_REASON
 
 
 def _build_pruned_report(stats: Any) -> dict[str, Any]:
     """Shape the library's pruning statistics into the response's ``pruned`` section.
 
-    Totals cover every dropped node and extracted relationship (scaffold edges
-    such as a pruned entity's FROM_CHUNK are not extraction output and are
-    ignored). The distinct-type lists count nodes by label and relationships
+    ``nodes`` counts every dropped node and ``relationships`` every dropped
+    extracted relationship, including those dropped only because an endpoint
+    node was pruned (scaffold edges such as a pruned entity's FROM_CHUNK are
+    not extraction output and are ignored). The distinct-type lists count nodes by label and relationships
     by type, but skip relationships dropped only because an endpoint node was
     pruned (their cause is the node type already reported), each capped at
     the top ``_PRUNED_TOP_N``.
@@ -401,7 +403,7 @@ def _build_pruned_report(stats: Any) -> dict[str, Any]:
     }
 
 
-def _read_pruned(pipeline: Any, result: Any, datasource_id: Optional[str] = None) -> dict[str, Any]:
+def _read_pruned(pipeline: Any, result: Any, datasource_id: str) -> dict[str, Any]:
     """Read the pruning record from the component store; zeros on any failure."""
     try:
         pruner = _extraction_store(pipeline).all().get(f"{result.run_id}:{_PRUNER_COMPONENT}")
