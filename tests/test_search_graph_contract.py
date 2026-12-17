@@ -32,6 +32,7 @@ from simple_rag.schema_extension import (
     ENTITY_MARKER_LABEL,
     RESERVED_LABELS,
     SCAFFOLD_RELATIONSHIP_TYPES,
+    node_type_label_cypher,
 )
 
 
@@ -114,7 +115,7 @@ class TestEntityWriteShape:
         generated expression instead.
         """
         assert (
-            f'type: [l IN labels(e) WHERE NOT l IN ["{BASE_ENTITY_LABEL}", "__KGBuilder__"]][0],'
+            f"type: {node_type_label_cypher('e')},"
             in generated_query
         )
         assert " AS entities" in generated_query
@@ -124,7 +125,7 @@ class TestEntityWriteShape:
         """Neighbor types reported in connections strip __Entity__ and
         __KGBuilder__ exactly."""
         assert (
-            f'[l IN labels(neighbor) WHERE NOT l IN ["{BASE_ENTITY_LABEL}", "__KGBuilder__"]][0]'
+            node_type_label_cypher('neighbor')
             in generated_query
         )
 

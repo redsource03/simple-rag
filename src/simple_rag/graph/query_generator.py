@@ -15,7 +15,7 @@ No driver, no I/O: parameters in, query text out.
 
 import logging
 
-from simple_rag.schema_extension import SCAFFOLD_RELATIONSHIP_TYPES
+from simple_rag.schema_extension import SCAFFOLD_CYPHER_LIST, node_type_label_cypher
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +99,6 @@ def generate_retrieval_query(
         The retrieval_query string for VectorCypherRetriever.
     """
     safe_hops = effective_max_hops(max_hops)
-    scaffold_list = ", ".join(f"'{t}'" for t in sorted(SCAFFOLD_RELATIONSHIP_TYPES))
 
     if include_evidence:
         evidence_step = f"""WITH node, score, doc, e, neighbor, hops,
@@ -127,7 +126,7 @@ WHERE $entity_types IS NULL OR any(l IN labels(e) WHERE l IN $entity_types)
 
 OPTIONAL MATCH path = (e)-[*1..{safe_hops}]-(neighbor:__Entity__)
 WHERE neighbor <> e
-  AND none(r IN relationships(path) WHERE type(r) IN [{scaffold_list}])
+  AND none(r IN relationships(path) WHERE type(r) IN [{SCAFFOLD_CYPHER_LIST}])
   AND ($neighbor_types IS NULL OR any(l IN labels(neighbor) WHERE l IN $neighbor_types))
 
 WITH node, score, doc, e, neighbor, min(length(path)) AS hops
@@ -136,7 +135,7 @@ WITH node, score, doc, e, neighbor, min(length(path)) AS hops
 WITH node, score, doc, e,
      [c IN collect(CASE WHEN neighbor IS NULL THEN NULL ELSE {{
          name: neighbor.name,
-         type: [l IN labels(neighbor) WHERE NOT l IN ["__Entity__", "__KGBuilder__"]][0],
+         type: {node_type_label_cypher('neighbor')},
          hops: hops{evidence_field}
      }} END) WHERE c IS NOT NULL AND c.name IS NOT NULL][0..{_MAX_NEIGHBORS_PER_ENTITY}] AS connections
 
@@ -146,7 +145,7 @@ ORDER BY size(connections) DESC, e.name ASC
 WITH node, score, doc,
      collect({{
          name: e.name,
-         type: [l IN labels(e) WHERE NOT l IN ["__Entity__", "__KGBuilder__"]][0],
+         type: {node_type_label_cypher('e')},
          description: e.description,
          connections: connections
      }}) AS raw_entities

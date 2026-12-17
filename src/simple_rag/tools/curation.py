@@ -47,9 +47,9 @@ from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.llm.factory import _get_llm
 from simple_rag.schema_extension import (
-    ENTITY_MARKER_LABEL,
     IDENTIFIER_PATTERN,
     SCAFFOLD_RELATIONSHIP_TYPES,
+    node_type_label_cypher,
 )
 from simple_rag.schema_loader import load_schema
 
@@ -270,7 +270,7 @@ WHERE e.name IS NOT NULL
 WITH e, {_cypher_normalized_name("e.name")} AS norm
 WHERE norm <> ''
 WITH collect({{name: e.name, norm: norm, element_id: elementId(e), canonical: e.canonical,
-              node_type: [l IN labels(e) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0]}}) AS pool,
+              node_type: {node_type_label_cypher('e')}}}) AS pool,
      $normalized_name AS target
 UNWIND pool AS cand
 WITH target, cand,

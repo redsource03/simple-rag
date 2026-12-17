@@ -16,8 +16,19 @@ MAX_RELATIONSHIP_TYPES = 10
 MAX_PATTERNS = 20
 
 ENTITY_MARKER_LABEL = "__Entity__"
-RESERVED_LABELS = frozenset({"Document", "Chunk", ENTITY_MARKER_LABEL, "__KGBuilder__"})
+KG_BUILDER_LABEL = "__KGBuilder__"
+RESERVED_LABELS = frozenset({"Document", "Chunk", ENTITY_MARKER_LABEL, KG_BUILDER_LABEL})
 SCAFFOLD_RELATIONSHIP_TYPES = frozenset({"FROM_DOCUMENT", "FROM_CHUNK", "NEXT_CHUNK"})
+
+SCAFFOLD_CYPHER_LIST = ", ".join(f"'{t}'" for t in sorted(SCAFFOLD_RELATIONSHIP_TYPES))
+
+
+def node_type_label_cypher(variable: str) -> str:
+    """Cypher expression yielding an entity's schema label (marker labels excluded)."""
+    return (
+        f"[l IN labels({variable}) "
+        f"WHERE NOT l IN ['{ENTITY_MARKER_LABEL}', '{KG_BUILDER_LABEL}']][0]"
+    )
 
 _ALLOWED_KEYS = frozenset({"node_types", "relationship_types", "patterns"})
 IDENTIFIER_PATTERN = re.compile(r"(?!__)[A-Za-z_][A-Za-z0-9_]*")

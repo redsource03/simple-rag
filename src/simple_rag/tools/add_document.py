@@ -19,14 +19,21 @@ tell a clean ingest from a partial one.
 import json
 import logging
 import uuid
+from collections import Counter
 from typing import Any, Iterable, Optional
 
 from fastmcp import FastMCP
-
+from neo4j_graphrag.components.graph_pruning import PruningReason
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.graph.pipeline import _get_kg_pipeline
-from simple_rag.schema_extension import SCAFFOLD_RELATIONSHIP_TYPES, merge_schema_extension
+from simple_rag.schema_extension import (
+    ENTITY_MARKER_LABEL,
+    SCAFFOLD_CYPHER_LIST,
+    SCAFFOLD_RELATIONSHIP_TYPES,
+    merge_schema_extension,
+    node_type_label_cypher,
+)
 from simple_rag.schema_loader import build_pipeline_config
 from simple_rag.tools.curation import write_transaction_timeout
 
@@ -64,31 +71,31 @@ RETURN c.index AS chunk_index,
 ORDER BY chunk_index
 """
 
-_DELTA_QUERY = """
-MATCH (d:Document {document_id: $document_id})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:FROM_CHUNK]-(e:__Entity__)
+_DELTA_QUERY = f"""
+MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:FROM_CHUNK]-(e:{ENTITY_MARKER_LABEL})
 WITH collect(DISTINCT e) AS entities
 UNWIND entities AS entity
 WITH entities, entity
 OPTIONAL MATCH (entity)-[r]->(other)
 WHERE other IN entities
   AND other <> entity
-  AND NOT type(r) IN ['FROM_DOCUMENT', 'FROM_CHUNK', 'NEXT_CHUNK']
+  AND NOT type(r) IN [{SCAFFOLD_CYPHER_LIST}]
 RETURN DISTINCT elementId(entity) AS entity_element_id,
        entity.name AS entity_name,
-       [l IN labels(entity) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0] AS entity_node_type,
+       {node_type_label_cypher('entity')} AS entity_node_type,
        elementId(r) AS edge_element_id,
        type(r) AS edge_type,
        entity.name AS from_name,
-       [l IN labels(entity) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0] AS from_node_type,
+       {node_type_label_cypher('entity')} AS from_node_type,
        other.name AS to_name,
-       [l IN labels(other) WHERE NOT l IN ['__Entity__', '__KGBuilder__']][0] AS to_node_type
+       {node_type_label_cypher('other')} AS to_node_type
 """
 
 _STRIP_BUILDER_CHUNK_SIZE = 5000
 
 _PRUNER_COMPONENT = "pruner"
 _PRUNED_TOP_N = 10
-_ENDPOINT_PRUNED_REASON = "INVALID_START_OR_END_NODE"
+_ENDPOINT_PRUNED_REASON = PruningReason.INVALID_START_OR_END_NODE.value
 
 
 def _build_graph_delta(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
@@ -360,6 +367,10 @@ def _top_counts(counter: dict[str, int]) -> list[dict[str, Any]]:
     return [{"type": name, "count": count} for name, count in ranked[:_PRUNED_TOP_N]]
 
 
+def _is_endpoint_pruned(item: dict[str, Any]) -> bool:
+    return str(item.get("pruned_reason")).rsplit(".", 1)[-1] == _ENDPOINT_PRUNED_REASON
+
+
 def _build_pruned_report(stats: Any) -> dict[str, Any]:
     """Shape the library's pruning statistics into the response's ``pruned`` section.
 
@@ -376,18 +387,12 @@ def _build_pruned_report(stats: Any) -> dict[str, Any]:
         for item in (stats or {}).get("pruned_relationships") or []
         if item.get("label") not in SCAFFOLD_RELATIONSHIP_TYPES
     ]
-    node_counts: dict[str, int] = {}
-    for item in nodes:
-        label = item.get("label")
-        if label:
-            node_counts[label] = node_counts.get(label, 0) + 1
-    rel_counts: dict[str, int] = {}
-    for item in rels:
-        if str(item.get("pruned_reason")).rsplit(".", 1)[-1] == _ENDPOINT_PRUNED_REASON:
-            continue
-        rel_type = item.get("label")
-        if rel_type:
-            rel_counts[rel_type] = rel_counts.get(rel_type, 0) + 1
+    node_counts = Counter(item["label"] for item in nodes if item.get("label"))
+    rel_counts = Counter(
+        item["label"]
+        for item in rels
+        if item.get("label") and not _is_endpoint_pruned(item)
+    )
     return {
         "nodes": len(nodes),
         "relationships": len(rels),
