@@ -538,6 +538,15 @@ async def add_document(
             )
             pipeline_kwargs["schema_config"] = effective_schema
             document_metadata["schema_extension"] = json.dumps(applied_extension, sort_keys=True)
+            logger.info(
+                "add_document: applying schema extension (datasource_id=%r, document_id=%s, "
+                "node_types=%d, relationship_types=%d, patterns=%d)",
+                datasource_id,
+                document_id,
+                len(applied_extension["node_types"]),
+                len(applied_extension["relationship_types"]),
+                len(applied_extension["patterns"]),
+            )
         # _get_kg_pipeline validates datasource_id via schema_loader internally
         kg_pipeline = _get_kg_pipeline(datasource_id, **pipeline_kwargs)
 
@@ -558,6 +567,16 @@ async def add_document(
         counts = _count_extraction(kg_pipeline, result, datasource_id)
 
         pruned = _read_pruned(kg_pipeline, result, datasource_id)
+        if pruned["nodes"] or pruned["relationships"]:
+            logger.warning(
+                "add_document: schema pruned %d nodes and %d relationships "
+                "(datasource_id=%r, document_id=%s, extension_applied=%s)",
+                pruned["nodes"],
+                pruned["relationships"],
+                datasource_id,
+                document_id,
+                applied_extension is not None,
+            )
 
         strip_builder_labels()
 
