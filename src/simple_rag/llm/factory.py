@@ -5,9 +5,11 @@ No provider branching in tool modules — tools receive a configured instance.
 """
 
 from neo4j_graphrag.embeddings import OpenAIEmbeddings
+from neo4j_graphrag.embeddings.base import Embedder
 from neo4j_graphrag.llm import OpenAILLM
 
 from simple_rag.config import ProviderConfig
+from simple_rag.llm.query_embedder import QueryPrefixEmbedder
 from simple_rag.llm.rate_limiter import RateLimitedOllamaLLM
 
 
@@ -88,3 +90,21 @@ def _get_embedder() -> OpenAIEmbeddings:
         f"Unknown embedding provider '{provider_config.embedding_provider}'. "
         f"Supported providers: 'openai', 'ollama'"
     )
+
+
+def _get_query_embedder() -> Embedder:
+    """Return the query embedder based on ProviderConfig.
+
+    Returns:
+        The plain embedder from ``_get_embedder()`` when
+        ``embedding_query_prefix`` is empty, otherwise a
+        ``QueryPrefixEmbedder`` wrapping it that prepends the configured
+        prefix to search queries.
+    """
+    provider_config = ProviderConfig.from_env()
+    embedder = _get_embedder()
+
+    if not provider_config.embedding_query_prefix:
+        return embedder
+
+    return QueryPrefixEmbedder(embedder, provider_config.embedding_query_prefix)

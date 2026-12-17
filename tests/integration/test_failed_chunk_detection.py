@@ -74,21 +74,24 @@ class _StubEmbedder(Embedder):
         return "stub-embedder"
 
 
+_FIXED_CHUNK_SIZE = 2800
+_FIXED_CHUNK_OVERLAP = 400
+
+
 def _pipeline_factory(llm: LLMInterface):
     """Build a stubbed-pipeline factory with *llm* wired in.
 
     Mirrors tests/integration/test_document_id_ingest.py's fixture: every
     component downstream of the stubs (template pipeline, lexical builder,
     Neo4j writer, the store, and the driver the detection query reuses) is
-    production code. The text splitter is the production one, imported from
-    the factory module so the chunk counts asserted below stay pinned to
-    what production actually splits with (not the library default).
+    production code. The text splitter is a fixed 2800/400 FixedSizeSplitter so the
+    chunk counts asserted below stay pinned regardless of the production
+    chunking defaults.
     """
 
     def _factory(datasource_id: str, **kwargs: Any) -> Any:
         from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
         from simple_rag.graph.driver import _get_driver
-        from simple_rag.graph.pipeline import _DEFAULT_CHUNK_OVERLAP, _DEFAULT_CHUNK_SIZE
         from simple_rag.schema_loader import build_pipeline_config
 
         return SimpleKGPipeline(
@@ -97,8 +100,8 @@ def _pipeline_factory(llm: LLMInterface):
             embedder=_StubEmbedder(),
             schema=build_pipeline_config(datasource_id),
             text_splitter=FixedSizeSplitter(
-                chunk_size=_DEFAULT_CHUNK_SIZE,
-                chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
+                chunk_size=_FIXED_CHUNK_SIZE,
+                chunk_overlap=_FIXED_CHUNK_OVERLAP,
                 approximate=True,
             ),
             on_error="IGNORE",

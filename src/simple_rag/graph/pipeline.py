@@ -4,29 +4,36 @@ Creates ``SimpleKGPipeline`` instances using the schema loader,
 LLM factory, and graph driver.
 """
 
+from typing import Optional
+
 from neo4j_graphrag.components.text_splitters.fixed_size_splitter import FixedSizeSplitter
 from neo4j_graphrag.experimental.pipeline.kg_builder import SimpleKGPipeline
 
+from simple_rag.config import ChunkingConfig
+from simple_rag.graph.chunking import ContextualEmbedder, StructureAwareSplitter
 from simple_rag.graph.driver import _get_driver
 from simple_rag.llm.factory import _get_embedder, _get_llm
 from simple_rag.schema_loader import build_pipeline_config
 
-# Default text splitter configuration
-_DEFAULT_CHUNK_SIZE = 2800
-_DEFAULT_CHUNK_OVERLAP = 400
 
 
 def _get_kg_pipeline(
     datasource_id: str,
-    chunk_size: int = _DEFAULT_CHUNK_SIZE,
-    chunk_overlap: int = _DEFAULT_CHUNK_OVERLAP,
+    chunk_size: Optional[int] = None,
+    chunk_overlap: Optional[int] = None,
+    document_title: Optional[str] = None,
 ) -> SimpleKGPipeline:
     """Create a ``SimpleKGPipeline`` for the given datasource_id.
 
     Args:
         datasource_id: The schema identifier to use (e.g., ``"tech-architecture"``).
-        chunk_size: Text chunk size for the ``FixedSizeSplitter`` (default: 2800).
-        chunk_overlap: Text chunk overlap (default: 400).
+        chunk_size: Text chunk size in characters. Defaults to ``CHUNK_SIZE``
+            (1000).
+        chunk_overlap: Text chunk overlap. Defaults to ``CHUNK_OVERLAP`` (120).
+        document_title: Optional document title. With the ``structure``
+            splitter it is prepended, together with the heading path, to each
+            chunk's text for embedding only; stored and displayed chunk text
+            stays clean.
 
     Returns:
         A configured ``SimpleKGPipeline`` instance.
@@ -34,12 +41,31 @@ def _get_kg_pipeline(
     Raises:
         ValueError: If the datasource_id is not found in predefined schemas.
     """
-    # Get schema config from loader
+    chunking = ChunkingConfig.from_env()
+    size = chunk_size if chunk_size is not None else chunking.chunk_size
+    overlap = chunk_overlap if chunk_overlap is not None else chunking.chunk_overlap
+
     schema_config = build_pipeline_config(datasource_id)
 
     # Get LLM and embedder from factory
     llm = _get_llm()
     embedder = _get_embedder()
+
+    if chunking.splitter == "structure":
+        contexts: dict[str, str] = {}
+        text_splitter = StructureAwareSplitter(
+            chunk_size=size,
+            chunk_overlap=overlap,
+            document_title=document_title,
+            contexts=contexts,
+        )
+        embedder = ContextualEmbedder(embedder, contexts)
+    else:
+        text_splitter = FixedSizeSplitter(
+            chunk_size=size,
+            chunk_overlap=overlap,
+            approximate=True,
+        )
 
     driver = _get_driver()
 
@@ -49,11 +75,7 @@ def _get_kg_pipeline(
         driver=driver,
         embedder=embedder,
         schema=schema_config,
-        text_splitter=FixedSizeSplitter(
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            approximate=True,
-        ),
+        text_splitter=text_splitter,
         on_error="IGNORE",
         from_file=False,
     )

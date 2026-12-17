@@ -17,6 +17,8 @@ This glossary captures the domain terminology for simple-rag.
 ## Chunk
 
 - **Chunk:** A segment of a document split during ingestion. Chunks are the unit stored in the vector store and retrieved during a query.
+- **Structure-Aware Chunking:** The default ingestion splitter (`CHUNK_SPLITTER=structure`): splits Markdown at headings, then paragraphs, then sentences; code fences and tables are kept whole. Defaults: CHUNK_SIZE=1000, CHUNK_OVERLAP=120 (previously fixed-size 2800/400; `CHUNK_SPLITTER=fixed` restores the old FixedSizeSplitter). Values are provisional until the Phase 0 eval set allows a chunk-size sweep. Existing documents keep their old chunks until re-ingested.
+- **Contextual Embedding:** At ingestion, chunks are embedded with a context line "document title > heading path" prepended (via the recorded heading context), but the stored/displayed chunk text stays clean.
 
 ## Graph Vocabulary
 
@@ -44,6 +46,10 @@ This glossary captures the domain terminology for simple-rag.
 ## Retrieval
 
 - **Retrieval:** The process of finding relevant document chunks for a given query, typically via similarity search (cosine similarity, etc.).
+- **Hybrid Retrieval:** The default retrieval mode of `search`: dense vector search fused with a keyword (fulltext) search over `Chunk.text`, which rescues identifiers, acronyms and exact phrases. `mode: "vector"` keeps dense-only behavior. The `chunk_fulltext` fulltext index is created at server startup by `ensure_all_indexes` (restart the server after upgrading); if it is missing, hybrid falls back to vector and `filters.mode` reports `"vector"`. In hybrid mode `min_score` applies to the fused score, which is on a different scale from the cosine score of vector mode.
+- **Fulltext Index:** The Neo4j fulltext index named `chunk_fulltext` over `Chunk.text`, created at server startup by `ensure_all_indexes`. It backs the keyword leg of hybrid retrieval; existing servers need a restart after upgrading to get it.
+- **Neighbor Evidence:** Optional search enrichment (`neighbor_evidence`, default false): each connection carries an `evidence` snippet of at most 240 chars taken from the neighbor's own most query-similar source chunk, so relationships come with supporting text. The snippet may come from a different document than the matched chunk, because entities merge by name across documents; it can multiply response size.
+- **Query Prefix:** Embedding configuration (`EMBEDDING_QUERY_PREFIX`, default empty) prepended to search queries only, never to documents — for embedding models that expect a query instruction (e.g. qwen3-embedding). Keep only if it helps on the eval set.
 
 ## LLM
 

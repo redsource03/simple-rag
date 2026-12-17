@@ -963,4 +963,4 @@ class TestAddDocumentDatasourceSelection:
                 title="Doc",
             )
 
-        factory.assert_called_once_with("research-paper")
+        factory.assert_called_once_with("research-paper", document_title="Doc")

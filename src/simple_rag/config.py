@@ -82,6 +82,9 @@ class ProviderConfig:
     embedding_dimension: int = field(
         default_factory=lambda: int(os.getenv("EMBEDDING_DIMENSION", "2560"))
     )
+    embedding_query_prefix: str = field(
+        default_factory=lambda: os.getenv("EMBEDDING_QUERY_PREFIX", "")
+    )
 
     # --- Provider-specific fields ---
     openai_base_url: str = field(default_factory=lambda: os.getenv("OPENAI_BASE_URL", ""))
@@ -141,12 +144,34 @@ class MCPConfig:
 
 
 @dataclass
+class ChunkingConfig:
+    """Configuration for document chunking before embedding."""
+
+    splitter: str = field(default_factory=lambda: os.getenv("CHUNK_SPLITTER", "structure"))
+    chunk_size: int = field(default_factory=lambda: int(os.getenv("CHUNK_SIZE", "1000")))
+    chunk_overlap: int = field(default_factory=lambda: int(os.getenv("CHUNK_OVERLAP", "120")))
+
+    def __post_init__(self) -> None:
+        """Validate the splitter choice."""
+        if self.splitter not in ("structure", "fixed"):
+            raise ValueError(
+                f"Unknown CHUNK_SPLITTER '{self.splitter}'. Supported: 'structure', 'fixed'"
+            )
+
+    @classmethod
+    def from_env(cls) -> "ChunkingConfig":
+        """Create configuration from environment variables."""
+        return cls()
+
+
+@dataclass
 class AppConfig:
     """Main application configuration."""
 
     neo4j: Neo4jConfig = field(default_factory=Neo4jConfig.from_env)
     provider: ProviderConfig = field(default_factory=ProviderConfig.from_env)
     mcp: MCPConfig = field(default_factory=MCPConfig.from_env)
+    chunking: ChunkingConfig = field(default_factory=ChunkingConfig.from_env)
 
     # Application settings
     app_name: str = "simple-rag"
@@ -178,6 +203,11 @@ class AppConfig:
                 "host": self.mcp.host,
                 "port": self.mcp.port,
                 "log_level": self.mcp.log_level,
+            },
+            "chunking": {
+                "splitter": self.chunking.splitter,
+                "chunk_size": self.chunking.chunk_size,
+                "chunk_overlap": self.chunking.chunk_overlap,
             },
             "application": {
                 "name": self.app_name,

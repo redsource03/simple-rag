@@ -52,11 +52,11 @@ class _StubEmbedder(Embedder):
 
 @pytest.fixture
 def stubbed_search(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Patch the search tool's embedder and vocabulary resolver."""
+    """Patch the search tool's embedder factory and vocabulary resolver."""
     from simple_rag.graph.query_generator import SchemaVocabulary
 
     monkeypatch.setattr(
-        "simple_rag.tools.search._get_embedder",
+        "simple_rag.tools.search._get_query_embedder",
         lambda: _StubEmbedder(),
     )
     monkeypatch.setattr(
@@ -583,6 +583,50 @@ class TestNeighborCapAndDedup:
         hops = [c["hops"] for c in hub["connections"]]
         assert hops == sorted(hops)
 
+    async def test_entity_cap_keeps_most_connected_and_reports_total(
+        self,
+        graph_driver: Any,
+        ensure_indexes_on_server_graph: None,
+        stubbed_search: None,
+    ) -> None:
+        """A chunk with 40 entities returns the 15 most connected and total=40."""
+        from simple_rag.graph.query_generator import _MAX_ENTITIES_PER_CHUNK
+        from simple_rag.tools.search import search
+
+        total_entities = 40
+        connected = 20
+        _seed_chunk(
+            graph_driver,
+            doc_title="Entity Cap Doc",
+            doc_id=str(uuid.uuid4()),
+            datasource_id="test-ds",
+            chunk_text="Chunk with capped entities.",
+            chunk_index=0,
+            entities=[
+                {"name": f"CapEntity{i:02d}", "labels": ["Task"]} for i in range(total_entities)
+            ],
+            score_axis=0,
+        )
+        with graph_driver.session(database="neo4j") as session:
+            for i in range(connected):
+                session.run(
+                    "MATCH (a:__Entity__ {name: $name}) "
+                    "CREATE (a)-[:CONTAINS]->(:__Entity__:Task {name: $neighbor})",
+                    name=f"CapEntity{i:02d}",
+                    neighbor=f"CapLeaf{i:02d}",
+                )
+
+        result = await search(query="entity cap query", datasource_id="test-ds", max_hops=1)
+
+        assert result["status"] == "success"
+        metadata = result["results"][0]["metadata"]
+        entities = metadata["entities"]
+        assert len(entities) == _MAX_ENTITIES_PER_CHUNK
+        assert metadata["entities_total"] == total_entities
+        counts = [len(e["connections"]) for e in entities]
+        assert counts == sorted(counts, reverse=True)
+        assert counts[0] >= 1
+
     async def test_dedup_neighbor_to_shortest_hop(
         self,
         graph_driver: Any,
@@ -740,3 +784,260 @@ class TestMetadataShape:
             assert "type" in conn
             assert "hops" in conn
             assert isinstance(conn["hops"], int)
+
+
+class TestHybridKeywordLeg:
+    async def test_hybrid_finds_chunk_by_rare_token(
+        self,
+        graph_driver: Any,
+        ensure_indexes_on_server_graph: None,
+        stubbed_search: None,
+    ) -> None:
+        """Hybrid rescues a rare token when the vector leg cannot rank for it:
+        the chunk embeds orthogonally to the query vector (cosine ~0), so only
+        the fulltext leg can find it, and hybrid returns it with the usual
+        result shape."""
+        from simple_rag.tools.search import search
+
+        query_vector = [0.0] * _index_dimension()
+        query_vector[0] = 1.0
+        rare_text = "Details for part ZX-4471 listed here."
+        _seed_chunk(
+            graph_driver,
+            doc_title="Common Doc",
+            doc_id=str(uuid.uuid4()),
+            datasource_id=None,
+            chunk_text="A common chunk with nothing distinctive in it.",
+            chunk_index=0,
+            entities=[{"name": "CommonEntity", "labels": ["Task"]}],
+            score_axis=1,
+        )
+        _seed_chunk(
+            graph_driver,
+            doc_title="Rare Token Doc",
+            doc_id=str(uuid.uuid4()),
+            datasource_id=None,
+            chunk_text=rare_text,
+            chunk_index=1,
+            entities=[{"name": "RareTokenEntity", "labels": ["Task"]}],
+            score_axis=2,
+        )
+        with graph_driver.session(database="neo4j") as session:
+            vector_hits = [
+                record["chunk_text"]
+                for record in session.run(
+                    "CALL db.index.vector.queryNodes($index, $top_k, $query_vector) "
+                    "YIELD node, score "
+                    "RETURN node.text AS chunk_text",
+                    index="chunk_index",
+                    top_k=2,
+                    query_vector=query_vector,
+                )
+            ]
+            fulltext_hits = [
+                record["chunk_text"]
+                for record in session.run(
+                    "CALL db.index.fulltext.queryNodes($index, $query_text) "
+                    "YIELD node, score "
+                    "RETURN node.text AS chunk_text ORDER BY score DESC",
+                    index="chunk_fulltext",
+                    query_text="ZX-4471",
+                )
+            ]
+        assert set(vector_hits) == {
+            "A common chunk with nothing distinctive in it.",
+            rare_text,
+        }
+        assert fulltext_hits == [rare_text]
+
+        result = await search(query="ZX-4471", mode="hybrid")
+
+        assert result["status"] == "success"
+        assert result["total_count"] >= 1
+        top = next(r for r in result["results"] if "ZX-4471" in r["content"])
+        metadata = top["metadata"]
+        assert isinstance(metadata["score"], (int, float))
+        assert metadata["document_title"] == "Rare Token Doc"
+        assert metadata["document_id"]
+        assert "datasource_id" in metadata
+        assert "tags" in metadata
+        assert isinstance(metadata["entities"], list)
+
+
+class TestSearchModeReporting:
+    async def test_vector_mode_reports_vector(
+        self,
+        graph_driver: Any,
+        ensure_indexes_on_server_graph: None,
+        stubbed_search: None,
+    ) -> None:
+        """mode='vector' searches and reports filters.mode == 'vector'."""
+        from simple_rag.tools.search import search
+
+        _seed_chunk(
+            graph_driver,
+            doc_title="Mode Doc",
+            doc_id=str(uuid.uuid4()),
+            datasource_id=None,
+            chunk_text="Chunk for vector mode check.",
+            chunk_index=0,
+            entities=[{"name": "ModeEntity", "labels": ["Task"]}],
+            score_axis=0,
+        )
+
+        result = await search(query="mode query", mode="vector")
+
+        assert result["status"] == "success"
+        assert result["filters"]["mode"] == "vector"
+        assert result["total_count"] >= 1
+
+    async def test_hybrid_mode_reports_hybrid(
+        self,
+        graph_driver: Any,
+        ensure_indexes_on_server_graph: None,
+        stubbed_search: None,
+    ) -> None:
+        """The default hybrid search reports filters.mode == 'hybrid' when the
+        fulltext index exists (no fallback to vector)."""
+        from simple_rag.tools.search import search
+
+        _seed_chunk(
+            graph_driver,
+            doc_title="Mode Doc",
+            doc_id=str(uuid.uuid4()),
+            datasource_id=None,
+            chunk_text="Chunk for hybrid mode check.",
+            chunk_index=0,
+            entities=[{"name": "ModeEntity", "labels": ["Task"]}],
+            score_axis=0,
+        )
+
+        result = await search(query="mode query")
+
+        assert result["status"] == "success"
+        assert result["filters"]["mode"] == "hybrid"
+        assert result["total_count"] >= 1
+
+
+class TestLuceneSpecialCharacters:
+    async def test_special_characters_do_not_error(
+        self,
+        graph_driver: Any,
+        ensure_indexes_on_server_graph: None,
+        stubbed_search: None,
+    ) -> None:
+        """Lucene syntax characters in the query are escaped so the hybrid
+        search returns success instead of erroring."""
+        from simple_rag.tools.search import search
+
+        _seed_chunk(
+            graph_driver,
+            doc_title="Special Doc",
+            doc_id=str(uuid.uuid4()),
+            datasource_id=None,
+            chunk_text='Chunk about C++ (v2): "x" AND more.',
+            chunk_index=0,
+            entities=[{"name": "SpecialEntity", "labels": ["Task"]}],
+            score_axis=0,
+        )
+
+        result = await search(query='C++ (v2): "x"')
+
+        assert result["status"] == "success"
+
+
+class TestNeighborEvidence:
+    async def test_neighbor_evidence_from_own_chunk(
+        self,
+        graph_driver: Any,
+        ensure_indexes_on_server_graph: None,
+        stubbed_search: None,
+    ) -> None:
+        """neighbor_evidence=True: the connection for B carries an evidence
+        snippet from B's own FROM_CHUNK chunk, bounded at 240 characters."""
+        from simple_rag.tools.search import search
+
+        neighbor_text = "Neighbor chunk " + ("evidence " * 60)
+        _seed_chunk(
+            graph_driver,
+            doc_title="Evidence Anchor Doc",
+            doc_id=str(uuid.uuid4()),
+            datasource_id=None,
+            chunk_text="Anchor chunk for the evidence check.",
+            chunk_index=0,
+            entities=[{"name": "AnchorEntity", "labels": ["Task"]}],
+            score_axis=0,
+        )
+        _seed_chunk(
+            graph_driver,
+            doc_title="Evidence Neighbor Doc",
+            doc_id=str(uuid.uuid4()),
+            datasource_id=None,
+            chunk_text=neighbor_text,
+            chunk_index=1,
+            entities=[{"name": "NeighborEntity", "labels": ["Milestone"]}],
+            score_axis=1,
+        )
+        _seed_neighbor(
+            graph_driver,
+            source_name="AnchorEntity",
+            target_name="NeighborEntity",
+            target_labels=["Milestone"],
+        )
+
+        result = await search(query="evidence query", neighbor_evidence=True)
+
+        assert result["status"] == "success"
+        entities = result["results"][0]["metadata"]["entities"]
+        anchor = next(e for e in entities if e["name"] == "AnchorEntity")
+        connection = next(c for c in anchor["connections"] if c["name"] == "NeighborEntity")
+        assert "evidence" in connection
+        evidence = connection["evidence"]
+        assert isinstance(evidence, str)
+        assert 0 < len(evidence) <= 240
+        assert neighbor_text.startswith(evidence)
+
+    async def test_no_evidence_key_by_default(
+        self,
+        graph_driver: Any,
+        ensure_indexes_on_server_graph: None,
+        stubbed_search: None,
+    ) -> None:
+        """With neighbor_evidence unset, connections carry no evidence key."""
+        from simple_rag.tools.search import search
+
+        _seed_chunk(
+            graph_driver,
+            doc_title="Evidence Anchor Doc",
+            doc_id=str(uuid.uuid4()),
+            datasource_id=None,
+            chunk_text="Anchor chunk for the no-evidence check.",
+            chunk_index=0,
+            entities=[{"name": "AnchorEntity", "labels": ["Task"]}],
+            score_axis=0,
+        )
+        _seed_chunk(
+            graph_driver,
+            doc_title="Evidence Neighbor Doc",
+            doc_id=str(uuid.uuid4()),
+            datasource_id=None,
+            chunk_text="Neighbor chunk without evidence.",
+            chunk_index=1,
+            entities=[{"name": "NeighborEntity", "labels": ["Milestone"]}],
+            score_axis=1,
+        )
+        _seed_neighbor(
+            graph_driver,
+            source_name="AnchorEntity",
+            target_name="NeighborEntity",
+            target_labels=["Milestone"],
+        )
+
+        result = await search(query="evidence query")
+
+        assert result["status"] == "success"
+        entities = result["results"][0]["metadata"]["entities"]
+        anchor = next(e for e in entities if e["name"] == "AnchorEntity")
+        assert anchor["connections"]
+        for connection in anchor["connections"]:
+            assert "evidence" not in connection
