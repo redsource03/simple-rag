@@ -39,6 +39,7 @@ class TestToolsAreRegistered:
             "merge_entity",
             "delete_entity",
             "delete_relationship",
+            "list_documents",
         }
 
     def test_add_document_description_documents_document_id(self) -> None:
@@ -63,5 +64,5 @@ class TestToolsAreRegistered:
         first = self._server()
         second = self._server()
 
-        assert len(asyncio.run(second._list_tools())) == 10
-        assert len(asyncio.run(first._list_tools())) == 10
+        assert len(asyncio.run(second._list_tools())) == 11
+        assert len(asyncio.run(first._list_tools())) == 11

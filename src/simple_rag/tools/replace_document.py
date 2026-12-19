@@ -5,7 +5,6 @@ from typing import Any, Optional
 from fastmcp import FastMCP
 
 from simple_rag.tools.add_document import (
-    _build_duplicate_report,
     _choose_winner,
     _compute_content_hash,
     _correct_document_version,
@@ -108,7 +107,12 @@ def _supersede_failed_response(
     }
 
 
-_DELETE_SUMMARY_KEYS = ("chunks_deleted", "relationships_deleted", "orphaned_entities_deleted")
+_DELETE_SUMMARY_KEYS = (
+    "chunks_deleted",
+    "relationships_deleted",
+    "orphaned_entities_deleted",
+    "edges_pruned",
+)
 
 
 def _delete_summary(result: dict[str, Any]) -> dict[str, int]:
@@ -154,7 +158,8 @@ async def _reconcile_identity(
     if len(records) <= 1:
         return (records[0] if records else None), None, summary
     winner = _choose_winner(records)
-    assert winner is not None
+    if winner is None:
+        return None, "no winner could be chosen from duplicate records", summary
     displaced = [r for r in records if r.get("document_id") != winner.get("document_id")]
     displaced_max = max((_version_sort_key(r)[0] for r in displaced), default=0)
     winner_version = _version_sort_key(winner)[0]
@@ -228,7 +233,7 @@ async def replace_document(
                 "chunks_total": int, "failed_chunks": [...],
                 "entities": [...], "relationships": [...], "pruned": {...},
                 "chunks_deleted": int, "relationships_deleted": int,
-                "orphaned_entities_deleted": int,
+                "orphaned_entities_deleted": int, "edges_pruned": int,
                 "deleted": {...same counts...},
                 "message": str,
             }
@@ -352,9 +357,24 @@ async def _replace_document_locked(
             previous = by_id
         elif by_external:
             previous = _choose_winner(by_external)
-            assert previous is not None
+            if previous is None:
+                return {
+                    "status": "error",
+                    "external_id": external_id,
+                    "error": (
+                        f"no document could be selected for external_id={external_id!r}; "
+                        "nothing ingested."
+                    ),
+                }
         else:
-            assert by_id is not None
+            if by_id is None:
+                return {
+                    "status": "error",
+                    "document_id": document_id,
+                    "error": (
+                        f"no document found for document_id={document_id!r}; " "nothing ingested."
+                    ),
+                }
             previous = by_id
     except Exception as exc:
         logger.exception(
@@ -574,5 +594,4 @@ __all__ = [
     "replace_document",
     "set_mcp_server",
     "_resolve_replace_defaults",
-    "_build_duplicate_report",
 ]

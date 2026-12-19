@@ -74,16 +74,21 @@ RETURN c.index AS chunk_index,
 ORDER BY chunk_index
 """
 
-_DELTA_QUERY = f"""
+_DOCUMENT_ENTITY_SET_CYPHER = f"""
 MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]-(e:{ENTITY_MARKER_LABEL})
 WITH collect(DISTINCT e) AS entities
 UNWIND entities AS entity
 WITH entities, entity
-OPTIONAL MATCH (entity)-[r]->(other)
+"""
+
+_NON_SCAFFOLD_EDGE_FILTER_CYPHER = f"""
 WHERE other IN entities
   AND other <> entity
   AND NOT type(r) IN [{SCAFFOLD_CYPHER_LIST}]
-RETURN DISTINCT elementId(entity) AS entity_element_id,
+"""
+
+_DELTA_QUERY = f"""{_DOCUMENT_ENTITY_SET_CYPHER}OPTIONAL MATCH (entity)-[r]->(other)
+{_NON_SCAFFOLD_EDGE_FILTER_CYPHER}RETURN DISTINCT elementId(entity) AS entity_element_id,
        entity.name AS entity_name,
        {node_type_label_cypher('entity')} AS entity_node_type,
        elementId(r) AS edge_element_id,
@@ -92,6 +97,15 @@ RETURN DISTINCT elementId(entity) AS entity_element_id,
        {node_type_label_cypher('entity')} AS from_node_type,
        other.name AS to_name,
        {node_type_label_cypher('other')} AS to_node_type
+"""
+
+_PROVENANCE_STAMP_QUERY = f"""{_DOCUMENT_ENTITY_SET_CYPHER}MATCH (entity)-[r]->(other)
+{_NON_SCAFFOLD_EDGE_FILTER_CYPHER}SET r.source_document_ids = CASE
+    WHEN r.source_document_ids IS NULL THEN [$document_id]
+    WHEN $document_id IN r.source_document_ids THEN r.source_document_ids
+    ELSE r.source_document_ids + [$document_id]
+    END
+RETURN count(r) AS stamped
 """
 
 _STRIP_BUILDER_CHUNK_SIZE = 5000
@@ -106,25 +120,12 @@ def _compute_content_hash(content: str) -> str:
 
 
 def _encode_tags_property(tags: list[str]) -> str:
-    """Encode *tags* as a single string for the string-only metadata channel.
-
-    Comma-joined when no tag contains a comma (the historical shape); a
-    JSON array when any tag does, so ``_parse_tags_property`` can recover
-    comma-containing tags losslessly instead of splitting them apart.
-    """
     if any("," in tag for tag in tags):
         return json.dumps(tags)
     return ",".join(tags)
 
 
 def _parse_tags_property(value: Any) -> list[str]:
-    """Shape a stored ``tags`` property back into a list of tags.
-
-    The property is a single comma-joined string when present (the metadata
-    channel is string-only), or a JSON array when any tag contained a comma
-    (see ``_encode_tags_property``); absent/empty values yield an empty
-    list. A list is passed through unchanged, defensively.
-    """
     if value is None:
         return []
     if isinstance(value, str):
@@ -143,25 +144,12 @@ def _parse_tags_property(value: Any) -> list[str]:
 
 
 def _ingested_at_iso(value: Any) -> Any:
-    """*value* as a JSON-serializable ISO string when it is temporal.
-
-    Neo4j ``DateTime`` (and plain ``datetime``) values carry ``isoformat``
-    but are not JSON-serializable, so response boundaries normalize them;
-    strings and ``None`` (legacy documents) pass through untouched.
-    """
     if value is not None and hasattr(value, "isoformat"):
         return value.isoformat()
     return value
 
 
 def _parse_ingested_at(value: Any) -> datetime:
-    """*value* as an aware ``datetime`` for instant comparison.
-
-    Accepts ISO strings (``Z`` and 9-digit fractions included), ``datetime``
-    instances, and Neo4j temporal values (via ``to_native``). Missing or
-    unparseable values sort before every real timestamp. Naive values are
-    treated as UTC.
-    """
     parsed: Any = None
     if hasattr(value, "to_native"):
         try:
@@ -204,15 +192,6 @@ def _coerce_version(value: Any) -> Optional[int]:
 
 
 def _version_sort_key(record: dict[str, Any]) -> tuple[int, datetime, str]:
-    """Sort key for choosing a winner among active versions of one identity.
-
-    Ordered by version, then ``ingested_at`` as an instant, then
-    ``document_id`` — the tie-break order ``replace_document``'s
-    reconciliation sweep uses. Timestamps are parsed rather than compared
-    as strings: ``DateTime`` stringifies with 9 fractional digits while
-    pre-conversion records carry 6, and ``datetime`` stringifies with a
-    space separator, so lexicographic ordering is not instant ordering.
-    """
     version = _coerce_version(record.get("version"))
     return (
         version if version is not None else 0,
@@ -243,13 +222,6 @@ def _build_document_metadata(
     content_hash: str,
     supersedes: Optional[str],
 ) -> dict[str, str]:
-    """Build the string-only document-metadata dict for an ingest.
-
-    Every value must be a string: ``DocumentInfo.metadata`` is
-    ``Dict[str, str]`` (pinned by contract tests), so ``version`` and
-    ``ingested_at`` ride as strings and are converted to proper Neo4j types
-    by the post-ingest write in ``_apply_typed_freshness``.
-    """
     metadata: dict[str, str] = {
         "title": title,
         "document_id": document_id,
@@ -488,6 +460,28 @@ def _fetch_graph_delta(document_id: str) -> dict[str, list[dict[str, Any]]]:
         )
         return {"entities": [], "edges": []}
     return _build_graph_delta(rows)
+
+
+def _stamp_edge_provenance(document_id: str) -> bool:
+    try:
+        driver = _get_driver()
+        with driver.session(database=Neo4jConfig.from_env().database) as session:
+            list(
+                session.run(
+                    _PROVENANCE_STAMP_QUERY,
+                    document_id=document_id,
+                    timeout=write_transaction_timeout(),
+                )
+            )
+        return True
+    except Exception:
+        logger.warning(
+            "add_document: provenance stamping failed; edge provenance may "
+            "be incomplete for this version (document_id=%s)",
+            document_id,
+            exc_info=True,
+        )
+        return False
 
 
 def _build_failed_chunks(rows: Iterable[Any]) -> list[dict[str, Any]]:
@@ -779,6 +773,8 @@ async def _ingest_document(
 
         graph_delta = _fetch_graph_delta(document_id)
 
+        provenance_stamped = _stamp_edge_provenance(document_id)
+
         if failed_chunks:
             logger.warning(
                 "add_document: %d of %d chunks produced no entities "
@@ -808,6 +804,7 @@ async def _ingest_document(
             "ingested_at": ingested_at,
             "supersedes": supersedes,
             "duplicate": duplicate,
+            "provenance_stamped": provenance_stamped,
             "message": "Extracted entities and relationships",
         }
         if applied_extension is not None:
@@ -908,8 +905,10 @@ async def add_document(
         ``external_id``, ``version``, ``content_hash``, ``ingested_at``,
         ``supersedes`` (None for a first ingest), ``duplicate`` (None, or a
         dict naming the existing version when ``external_id`` was already
-        active), ``message``, and ``schema_extension`` only when one was
-        applied. On failure:
+        active), ``provenance_stamped`` (False when post-ingest edge
+        provenance stamping failed — the ingest itself still succeeded, but
+        deletion may prune incompletely for this version), ``message``, and
+        ``schema_extension`` only when one was applied. On failure:
             {
                 "status": "error",
                 "title": str,
