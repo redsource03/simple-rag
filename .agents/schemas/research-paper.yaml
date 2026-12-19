@@ -1,5 +1,3 @@
-# Schema: Research Paper
-# Use for: academic papers, research reports, technical studies, literature reviews
 node_types:
   - Paper
   - Author

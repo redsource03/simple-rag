@@ -1,22 +1,9 @@
-"""Tests for the shipped schemas in ``.agents/schemas/``.
-
-Every shipped schema is discovered through the public interface
-(``list_schemas()`` / ``load_schema()`` with no ``schemas_dir`` override)
-and every declared type must be reachable through a pattern: a node type
-must appear as the first or last element of a pattern, and a relationship
-type must appear as the middle element. A declared type used by no pattern
-is dead vocabulary — it can never be extracted.
-
-Failure messages name the schema and the unused type.
-"""
-
 from simple_rag.schema_loader import list_schemas, load_schema
 
 _EXPECTED_SCHEMA_IDS = {"default", "project-plan", "research-paper", "tech-architecture"}
 
 
 def test_shipped_schemas_are_discovered() -> None:
-    """The default shipped directory yields at least the known schemas."""
     schemas = list_schemas()
     assert schemas, "No shipped schemas found via list_schemas() with the default directory."
     discovered_ids = {schema["id"] for schema in schemas}
@@ -25,7 +12,6 @@ def test_shipped_schemas_are_discovered() -> None:
 
 
 def test_every_declared_type_is_used_in_a_pattern() -> None:
-    """Every declared node and relationship type appears in a pattern."""
     schemas = list_schemas()
     assert schemas, "No shipped schemas found via list_schemas() with the default directory."
 
