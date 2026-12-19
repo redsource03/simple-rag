@@ -60,16 +60,16 @@ CALL apoc.create.relationship(dst, '{reltype}', properties(r), target) YIELD rel
 RETURN count(rel) AS reattached
 """
 
-_UNION_OUTGOING_TEMPLATE = """
+_UNION_TEMPLATE = """
 MATCH (target:__Entity__:{target_label})
 WHERE target.name = $target_name
 MATCH (source:__Entity__:{target_label})
 WHERE source.name IS NOT NULL AND {source_match}
 WITH collect(DISTINCT source) AS sources, target
 UNWIND sources AS src
-MATCH (src)-[r:{reltype}]->(dst)
+{absorbed_match}
 WHERE dst <> target
-MATCH (target)-[existing:{reltype}]->(dst)
+{existing_match}
 WITH existing, collect(r.source_document_ids) AS absorbed_provenance
 WITH existing, coalesce(existing.source_document_ids, []) AS current,
      reduce(acc = [], absorbed IN absorbed_provenance |
@@ -79,24 +79,18 @@ WHERE size(absorbed_ids) > 0
 SET existing.source_document_ids = current + [doc_id IN absorbed_ids WHERE NOT doc_id IN current]
 """
 
-_UNION_INCOMING_TEMPLATE = """
-MATCH (target:__Entity__:{target_label})
-WHERE target.name = $target_name
-MATCH (source:__Entity__:{target_label})
-WHERE source.name IS NOT NULL AND {source_match}
-WITH collect(DISTINCT source) AS sources, target
-UNWIND sources AS src
-MATCH (src)<-[r:{reltype}]-(dst)
-WHERE dst <> target
-MATCH (dst)-[existing:{reltype}]->(target)
-WITH existing, collect(r.source_document_ids) AS absorbed_provenance
-WITH existing, coalesce(existing.source_document_ids, []) AS current,
-     reduce(acc = [], absorbed IN absorbed_provenance |
-       CASE WHEN absorbed IS NULL THEN acc
-            ELSE acc + [doc_id IN absorbed WHERE NOT doc_id IN acc] END) AS absorbed_ids
-WHERE size(absorbed_ids) > 0
-SET existing.source_document_ids = current + [doc_id IN absorbed_ids WHERE NOT doc_id IN current]
-"""
+# (absorbed edge, survivor edge) patterns per direction: outgoing first,
+# then incoming. Only these two MATCH lines differ between directions.
+_UNION_DIRECTIONS = (
+    (
+        "MATCH (src)-[r:{reltype}]->(dst)",
+        "MATCH (target)-[existing:{reltype}]->(dst)",
+    ),
+    (
+        "MATCH (src)<-[r:{reltype}]-(dst)",
+        "MATCH (dst)-[existing:{reltype}]->(target)",
+    ),
+)
 
 _FINALIZE_MERGE_QUERY = """
 MATCH (target:__Entity__:{target_label})
@@ -158,10 +152,14 @@ def merge_nodes(
             # survivor's edge wins); union the absorbed edge's provenance
             # into the survivor's edge so the record of which documents
             # supported the claim is never dropped on a conflict.
-            for template in (_UNION_OUTGOING_TEMPLATE, _UNION_INCOMING_TEMPLATE):
+            for absorbed_match, existing_match in _UNION_DIRECTIONS:
                 session.run(
-                    template.format(
-                        target_label=node_type, reltype=rel_type, source_match=_SOURCE_MATCH
+                    _UNION_TEMPLATE.format(
+                        target_label=node_type,
+                        reltype=rel_type,
+                        source_match=_SOURCE_MATCH,
+                        absorbed_match=absorbed_match.format(reltype=rel_type),
+                        existing_match=existing_match.format(reltype=rel_type),
                     ),
                     timeout=timeout,
                     **base_params,

@@ -112,7 +112,7 @@ def _shape_inventory_document(row: dict[str, Any]) -> dict[str, Any]:
 async def list_documents(
     datasource_id: Optional[str] = None,
     external_id: Optional[str] = None,
-    limit: int = 50,
+    limit: int = _DEFAULT_LIMIT,
 ) -> dict[str, Any]:
     """List the active documents in the knowledge graph.
 
@@ -164,16 +164,16 @@ async def list_documents(
                 )
             )
         documents = [_shape_inventory_document(record.data()) for record in rows]
+        scope = ""
+        if datasource_id:
+            scope += f" for datasource_id={datasource_id!r}"
+        if external_id:
+            scope += f" with external_id={external_id!r}"
         return {
             "status": "success",
             "documents": documents,
             "count": len(documents),
-            "message": (
-                f"Listed {len(documents)} document(s)"
-                + (f" for datasource_id={datasource_id!r}" if datasource_id else "")
-                + (f" with external_id={external_id!r}" if external_id else "")
-                + "."
-            ),
+            "message": f"Listed {len(documents)} document(s){scope}.",
         }
     except Exception as exc:
         logger.exception(
