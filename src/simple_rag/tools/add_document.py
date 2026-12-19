@@ -74,10 +74,6 @@ RETURN c.index AS chunk_index,
 ORDER BY chunk_index
 """
 
-# Shared by _DELTA_QUERY and _PROVENANCE_STAMP_QUERY: the entity set of a
-# document (entities attached via FROM_CHUNK to its chunks) and the
-# non-scaffold filter for edges between two of those entities. One copy each,
-# so the stamped edge set and the reported delta cannot drift apart.
 _DOCUMENT_ENTITY_SET_CYPHER = f"""
 MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]-(e:{ENTITY_MARKER_LABEL})
 WITH collect(DISTINCT e) AS entities
@@ -124,25 +120,12 @@ def _compute_content_hash(content: str) -> str:
 
 
 def _encode_tags_property(tags: list[str]) -> str:
-    """Encode *tags* as a single string for the string-only metadata channel.
-
-    Comma-joined when no tag contains a comma (the historical shape); a
-    JSON array when any tag does, so ``_parse_tags_property`` can recover
-    comma-containing tags losslessly instead of splitting them apart.
-    """
     if any("," in tag for tag in tags):
         return json.dumps(tags)
     return ",".join(tags)
 
 
 def _parse_tags_property(value: Any) -> list[str]:
-    """Shape a stored ``tags`` property back into a list of tags.
-
-    The property is a single comma-joined string when present (the metadata
-    channel is string-only), or a JSON array when any tag contained a comma
-    (see ``_encode_tags_property``); absent/empty values yield an empty
-    list. A list is passed through unchanged, defensively.
-    """
     if value is None:
         return []
     if isinstance(value, str):
@@ -161,25 +144,12 @@ def _parse_tags_property(value: Any) -> list[str]:
 
 
 def _ingested_at_iso(value: Any) -> Any:
-    """*value* as a JSON-serializable ISO string when it is temporal.
-
-    Neo4j ``DateTime`` (and plain ``datetime``) values carry ``isoformat``
-    but are not JSON-serializable, so response boundaries normalize them;
-    strings and ``None`` (legacy documents) pass through untouched.
-    """
     if value is not None and hasattr(value, "isoformat"):
         return value.isoformat()
     return value
 
 
 def _parse_ingested_at(value: Any) -> datetime:
-    """*value* as an aware ``datetime`` for instant comparison.
-
-    Accepts ISO strings (``Z`` and 9-digit fractions included), ``datetime``
-    instances, and Neo4j temporal values (via ``to_native``). Missing or
-    unparseable values sort before every real timestamp. Naive values are
-    treated as UTC.
-    """
     parsed: Any = None
     if hasattr(value, "to_native"):
         try:
@@ -222,15 +192,6 @@ def _coerce_version(value: Any) -> Optional[int]:
 
 
 def _version_sort_key(record: dict[str, Any]) -> tuple[int, datetime, str]:
-    """Sort key for choosing a winner among active versions of one identity.
-
-    Ordered by version, then ``ingested_at`` as an instant, then
-    ``document_id`` — the tie-break order ``replace_document``'s
-    reconciliation sweep uses. Timestamps are parsed rather than compared
-    as strings: ``DateTime`` stringifies with 9 fractional digits while
-    pre-conversion records carry 6, and ``datetime`` stringifies with a
-    space separator, so lexicographic ordering is not instant ordering.
-    """
     version = _coerce_version(record.get("version"))
     return (
         version if version is not None else 0,
@@ -261,13 +222,6 @@ def _build_document_metadata(
     content_hash: str,
     supersedes: Optional[str],
 ) -> dict[str, str]:
-    """Build the string-only document-metadata dict for an ingest.
-
-    Every value must be a string: ``DocumentInfo.metadata`` is
-    ``Dict[str, str]`` (pinned by contract tests), so ``version`` and
-    ``ingested_at`` ride as strings and are converted to proper Neo4j types
-    by the post-ingest write in ``_apply_typed_freshness``.
-    """
     metadata: dict[str, str] = {
         "title": title,
         "document_id": document_id,
@@ -509,18 +463,6 @@ def _fetch_graph_delta(document_id: str) -> dict[str, list[dict[str, Any]]]:
 
 
 def _stamp_edge_provenance(document_id: str) -> bool:
-    """Stamp ``source_document_ids`` on the new document's entity-to-entity edges.
-
-    Uses the same entity set the graph delta reports (entities attached via
-    FROM_CHUNK to the new document's chunks), so the stamped edge set and
-    the reported delta cannot disagree about which entities the document
-    produced. The new ``document_id`` is appended when absent and never
-    duplicated or overwriting existing provenance; scaffold relationships
-    are never stamped. Best-effort like the other post-ingest reports: the
-    ingest is already committed, so a failure logs a warning and returns
-    ``False`` (the caller flags it visibly in the response) instead of
-    failing the ingest or retrying into a duplicate.
-    """
     try:
         driver = _get_driver()
         with driver.session(database=Neo4jConfig.from_env().database) as session:

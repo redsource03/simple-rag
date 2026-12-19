@@ -5,11 +5,7 @@ single transaction: the Document node, its chunks (FROM_DOCUMENT), the
 chunk-to-entity relationships (FROM_CHUNK), and any entity nodes left with
 no remaining chunk-provenance after those relationships are gone. Entities
 that survive because other documents also feed them (entity resolution
-merges by name across documents) are kept untouched. Entity-to-entity
-edges carrying ``source_document_ids`` provenance also have this document's
-id removed: an edge is deleted only when its provenance list becomes empty;
-edges still supported by another document, and edges with no provenance
-property at all (pre-provenance edges and explicit curation), are kept.
+merges by name across documents) are kept untouched.
 
 Deleting an unknown or already-deleted id is a clean ``not-found`` response,
 so a repeated delete is a safe no-op (the tool declares the MCP destructive
@@ -225,16 +221,10 @@ def _summarize_cascade(record: Any) -> dict[str, int]:
     """Map the cascade query's RETURN row to the response's count fields.
 
     The RETURN counts aggregate the same lists the delete clauses consume,
-    so each count equals what its delete actually removed. All counts are
-    read defensively: a row produced before a clause existed (or a
-    hand-built test row) reports 0 for the missing count rather than raising.
+    so each count equals what its delete actually removed.
     """
 
     def _count(key: str) -> int:
-        # Read defensively for every count: a row produced before a clause
-        # existed (or a hand-built test row) reports 0 rather than raising,
-        # so a malformed RETURN row after a committed delete is not
-        # misreported as a failed delete.
         try:
             return int(record[key] or 0)
         except (KeyError, IndexError, TypeError, ValueError):

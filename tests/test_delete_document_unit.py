@@ -116,7 +116,6 @@ class TestDeleteDocumentDeleted:
         }
 
     def test_summarize_cascade_defaults_missing_edges_pruned(self) -> None:
-        """A row without the pruning count (pre-provenance shape) reports 0."""
         record = {"chunksDeleted": 1, "relationshipsDeleted": 1, "orphansDeleted": 0}
 
         assert _summarize_cascade(record)["edges_pruned"] == 0

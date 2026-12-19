@@ -1,17 +1,3 @@
-"""list_documents MCP tool — inventory the active documents of a Data Source.
-
-Read-only discovery surface for the document lifecycle (ADR-0004): returns
-every Document currently in the graph, filtered optionally by Data Source
-and by ``external_id``, newest ingest first. Replacement hard-deletes the
-previous version, so every listed Document is active by construction — there
-are no superseded rows to filter. Legacy Documents (ingested before
-freshness fields existed, with no ``external_id``) are flagged ``legacy``.
-
-The query is a plain MATCH/RETURN: auditing can never mutate the graph, and
-the tool is annotated ``readOnlyHint``. No expiry or TTL is applied — the
-inventory surfaces staleness for a decision, it does not destroy it.
-"""
-
 import logging
 from typing import Any, Optional
 
@@ -52,24 +38,12 @@ _mcp_server: Optional[FastMCP] = None
 
 
 def set_mcp_server(server: FastMCP) -> None:
-    """Inject the MCP server instance and register this tool on it.
-
-    Registration happens here, not at import time: this module is imported
-    while the server global is still ``None``, so an import-time
-    ``server.tool()`` call would never run and the tool would silently be
-    absent from the server.
-    """
     global _mcp_server
     _mcp_server = server
     server.tool(annotations={"readOnlyHint": True})(list_documents)
 
 
 def _clamp_limit(limit: Optional[int]) -> int:
-    """Clamp *limit* to the documented range: default 50, cap 200.
-
-    Non-positive values fall back to the default rather than returning an
-    empty page, so a caller passing 0 still gets a usable inventory.
-    """
     if limit is None:
         return _DEFAULT_LIMIT
     try:
@@ -82,18 +56,10 @@ def _clamp_limit(limit: Optional[int]) -> int:
 
 
 def _is_legacy(record: dict[str, Any]) -> bool:
-    """Whether *record* is a Legacy Document: no ``external_id`` present."""
     return not record.get("external_id")
 
 
 def _shape_inventory_document(row: dict[str, Any]) -> dict[str, Any]:
-    """Shape one inventory query row into the response's document entry.
-
-    Pure shaping (no driver) so it is unit-testable in isolation: tags are
-    parsed from the stored string property, ``ingested_at`` is normalized to
-    an ISO string, ``version`` is coerced to int (``None`` when absent), and
-    the ``legacy`` flag is derived from the absence of ``external_id``.
-    """
     return {
         "document_id": row.get("document_id"),
         "external_id": row.get("external_id"),

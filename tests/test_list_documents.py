@@ -1,11 +1,3 @@
-"""Unit tests for simple_rag.tools.list_documents (no infrastructure).
-
-Covers pure response shaping: field mapping, tags parsing, ingested_at
-serialization, version coercion, the legacy flag, chunks_total, and the
-limit clamp (default 50, capped at 200). Driver-backed behaviour is
-covered by integration tests against a real Neo4j.
-"""
-
 import asyncio
 from typing import Any
 from unittest.mock import MagicMock, patch

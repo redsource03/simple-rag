@@ -13,6 +13,8 @@ Assertions are on the tools' structured returns and document identity —
 never on extracted text wording.
 """
 
+from typing import Any
+
 import pytest
 
 pytestmark = [pytest.mark.integration, pytest.mark.llm]
@@ -30,12 +32,6 @@ _GATED_DOCUMENT_CONTENT = (
 _GATED_DOCUMENT_TITLE = "Phoenix Onboarding Plan"
 _GATED_SCHEMA_ID = "project-plan"
 
-# Replace-and-prune contents, aligned to project-plan patterns (Project
-# CONTAINS Milestone CONTAINS Task; Task PRODUCES Deliverable). V1 adds a
-# PRODUCES sentence that neither the unrelated shared document nor the
-# replacement carries, so that edge is document-unique; the CONTAINS
-# sentences are shared by all three versions. Edge identity comes from the
-# tools' returned deltas, never from expected extracted wording.
 _GATED_PRUNE_V1 = (
     "Project Phoenix is a new initiative to rebuild the onboarding service. "
     "Project Phoenix contains the Kickoff Milestone. "
@@ -58,9 +54,9 @@ def _delta_edge_keys(result: dict) -> set[tuple[str, str, str]]:
     }
 
 
-def _graph_edge_exists(graph_driver: object, key: tuple[str, str, str]) -> bool:
+def _graph_edge_exists(graph_driver: Any, key: tuple[str, str, str]) -> bool:
     from_name, to_name, rel_type = key
-    with graph_driver.session(database="neo4j") as session:  # type: ignore[attr-defined]
+    with graph_driver.session(database="neo4j") as session:
         record = session.run(
             "MATCH (a:__Entity__ {name: $f})-[:%s]->(b:__Entity__ {name: $t}) "
             "RETURN count(*) AS c" % rel_type,
@@ -70,9 +66,9 @@ def _graph_edge_exists(graph_driver: object, key: tuple[str, str, str]) -> bool:
     return bool(record and record["c"] > 0)
 
 
-def _graph_edge_provenance(graph_driver: object, key: tuple[str, str, str]) -> list[str] | None:
+def _graph_edge_provenance(graph_driver: Any, key: tuple[str, str, str]) -> list[str] | None:
     from_name, to_name, rel_type = key
-    with graph_driver.session(database="neo4j") as session:  # type: ignore[attr-defined]
+    with graph_driver.session(database="neo4j") as session:
         record = session.run(
             "MATCH (a:__Entity__ {name: $f})-[r:%s]->(b:__Entity__ {name: $t}) "
             "RETURN r.source_document_ids AS ids" % rel_type,
@@ -175,9 +171,6 @@ class TestReplaceDocumentRoundTrip:
     async def test_replace_prunes_unique_edge_and_keeps_shared_edge(
         self, llm_enabled: None, ensure_indexes_on_server_graph: None, graph_driver: object
     ) -> None:
-        """One full replace-and-prune path: an edge only the old version
-        supported is pruned, while an edge shared with an unrelated
-        document and re-supported by the replacement survives."""
         from simple_rag.tools.add_document import add_document
         from simple_rag.tools.replace_document import replace_document
 

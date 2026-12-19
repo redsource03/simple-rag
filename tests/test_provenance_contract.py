@@ -1,12 +1,3 @@
-"""Contract tests pinning the edge-provenance write shape (issue #47).
-
-Stamping, delete pruning, and merge provenance union must reuse the
-existing Write Shape vocabulary (Document/Chunk labels, FROM_DOCUMENT /
-FROM_CHUNK wiring, ``__Entity__`` marker, scaffold relationship types) and
-introduce no new labels or relationship types. These tests pin the query
-strings against the scaffold constants so a vocabulary drift fails loudly.
-"""
-
 from simple_rag.graph.scaffold import SCAFFOLD_CYPHER_LIST, SCAFFOLD_RELATIONSHIP_TYPES
 from simple_rag.tools.add_document import (
     _DELTA_QUERY,
@@ -20,8 +11,6 @@ from simple_rag.tools.list_documents import _LIST_QUERY
 
 class TestSharedEntitySetFragment:
     def test_delta_and_stamp_share_the_entity_set_fragment(self) -> None:
-        # Both queries must be built from one fragment so the stamped edge
-        # set and the reported delta cannot drift apart (issue #47).
         assert _DOCUMENT_ENTITY_SET_CYPHER in _DELTA_QUERY
         assert _DOCUMENT_ENTITY_SET_CYPHER in _PROVENANCE_STAMP_QUERY
 
@@ -45,7 +34,6 @@ class TestProvenanceStampQuery:
 
     def test_appends_rather_than_overwrites(self) -> None:
         assert "source_document_ids" in _PROVENANCE_STAMP_QUERY
-        # Existing list is preserved: append only when the id is absent.
         assert "IN r.source_document_ids" in _PROVENANCE_STAMP_QUERY
         assert "r.source_document_ids + " in _PROVENANCE_STAMP_QUERY
 
@@ -61,13 +49,10 @@ class TestDeletePruningQuery:
 
     def test_cascade_deletes_only_when_provenance_becomes_empty(self) -> None:
         assert "edgesPruned" in _CASCADE_QUERY
-        # Kept edges get a filtered list; pruned edges are deleted.
         assert "DELETE edge" in _CASCADE_QUERY
         assert "SET edge.source_document_ids" in _CASCADE_QUERY
 
     def test_cascade_keeps_unprovenanced_edges(self) -> None:
-        # The pruning match requires the deleted id to be *in* the list, so
-        # edges with no source_document_ids property never match.
         assert "coalesce(edge.source_document_ids" in _CASCADE_QUERY
 
     def test_cascade_excludes_scaffold_types(self) -> None:

@@ -1,11 +1,3 @@
-"""Integration test: edge provenance and document discovery (issue #47).
-
-Provenance stamping is exercised only through the public tools against the
-testcontainers Neo4j, with the deterministic LLM/embedder stubs the other
-ingest suites use. Seeded-graph tests cover the delete-pruning and merge-union
-rules directly, and list_documents is seeded with freshness fields.
-"""
-
 import datetime
 import uuid
 from typing import Any, Optional
@@ -19,9 +11,6 @@ pytestmark = pytest.mark.integration
 
 
 def _extraction(*entities: tuple[str, str, str]) -> str:
-    # (id, name, label): project-plan patterns are Project CONTAINS Milestone
-    # CONTAINS Task, so chain extractions must use those labels to survive
-    # schema pruning.
     nodes = ",".join(
         '{"id": "%s", "label": "%s", "properties": {"name": "%s", "description": "d"}}'
         % (entity[0], entity[2], entity[1])
@@ -34,13 +23,10 @@ def _extraction(*entities: tuple[str, str, str]) -> str:
     return '{"nodes": [%s], "relationships": [%s]}' % (nodes, rels)
 
 
-# Chain extractions: AWS -> Shared -> Solo gives two edges in one document.
 _DOC1 = _extraction(
     ("aws", "AWS", "Project"), ("shared", "Shared Task", "Milestone"), ("solo", "Solo Task", "Task")
 )
-# Unrelated document: only the AWS -> Shared edge, no Solo.
 _DOC2 = _extraction(("aws", "AWS", "Project"), ("shared", "Shared Task", "Milestone"))
-# Replacement of doc1: re-supports AWS -> Shared only.
 _DOC3 = _extraction(("aws", "AWS", "Project"), ("shared", "Shared Task", "Milestone"))
 
 
@@ -175,14 +161,11 @@ class TestReplacementPruning:
 
         assert result["status"] == "replaced", result
         assert result["edges_pruned"] >= 1
-        # Unique to old doc1: pruned; its sole-fed entity is gone.
         assert not _edge_exists(graph_driver, "Shared Task", "Solo Task")
         assert _entity_count(graph_driver, "Solo Task") == 0
-        # Shared with doc2 and re-supported by doc3: survives with both ids.
         assert sorted(_edge_provenance(graph_driver, "AWS", "Shared Task")) == sorted(
             [second["document_id"], result["document_id"]]
         )
-        # AWS survives through the unrelated document; doc2 itself untouched.
         assert _entity_count(graph_driver, "AWS") == 1
         with graph_driver.session(database="neo4j") as session:
             record = session.run(
@@ -264,8 +247,6 @@ class TestDeletePruningSeeded:
                 other_id=other_id,
             )
 
-        # The unprovenanced edge is created through the curation tool, not
-        # raw Cypher: upsert_relationship writes no source_document_ids.
         curated = await upsert_relationship(
             datasource_id="project-plan",
             from_name="AWS",
