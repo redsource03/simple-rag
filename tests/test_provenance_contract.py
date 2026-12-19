@@ -8,9 +8,27 @@ strings against the scaffold constants so a vocabulary drift fails loudly.
 """
 
 from simple_rag.graph.scaffold import SCAFFOLD_CYPHER_LIST, SCAFFOLD_RELATIONSHIP_TYPES
-from simple_rag.tools.add_document import _PROVENANCE_STAMP_QUERY
+from simple_rag.tools.add_document import (
+    _DELTA_QUERY,
+    _DOCUMENT_ENTITY_SET_CYPHER,
+    _NON_SCAFFOLD_EDGE_FILTER_CYPHER,
+    _PROVENANCE_STAMP_QUERY,
+)
 from simple_rag.tools.delete_document import _CASCADE_QUERY
 from simple_rag.tools.list_documents import _LIST_QUERY
+
+
+class TestSharedEntitySetFragment:
+    def test_delta_and_stamp_share_the_entity_set_fragment(self) -> None:
+        # Both queries must be built from one fragment so the stamped edge
+        # set and the reported delta cannot drift apart (issue #47).
+        assert _DOCUMENT_ENTITY_SET_CYPHER in _DELTA_QUERY
+        assert _DOCUMENT_ENTITY_SET_CYPHER in _PROVENANCE_STAMP_QUERY
+
+    def test_delta_and_stamp_share_the_non_scaffold_edge_filter(self) -> None:
+        assert _NON_SCAFFOLD_EDGE_FILTER_CYPHER in _DELTA_QUERY
+        assert _NON_SCAFFOLD_EDGE_FILTER_CYPHER in _PROVENANCE_STAMP_QUERY
+        assert SCAFFOLD_CYPHER_LIST in _NON_SCAFFOLD_EDGE_FILTER_CYPHER
 
 
 class TestProvenanceStampQuery:

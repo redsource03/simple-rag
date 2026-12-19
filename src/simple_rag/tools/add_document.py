@@ -74,16 +74,25 @@ RETURN c.index AS chunk_index,
 ORDER BY chunk_index
 """
 
-_DELTA_QUERY = f"""
+# Shared by _DELTA_QUERY and _PROVENANCE_STAMP_QUERY: the entity set of a
+# document (entities attached via FROM_CHUNK to its chunks) and the
+# non-scaffold filter for edges between two of those entities. One copy each,
+# so the stamped edge set and the reported delta cannot drift apart.
+_DOCUMENT_ENTITY_SET_CYPHER = f"""
 MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]-(e:{ENTITY_MARKER_LABEL})
 WITH collect(DISTINCT e) AS entities
 UNWIND entities AS entity
 WITH entities, entity
-OPTIONAL MATCH (entity)-[r]->(other)
+"""
+
+_NON_SCAFFOLD_EDGE_FILTER_CYPHER = f"""
 WHERE other IN entities
   AND other <> entity
   AND NOT type(r) IN [{SCAFFOLD_CYPHER_LIST}]
-RETURN DISTINCT elementId(entity) AS entity_element_id,
+"""
+
+_DELTA_QUERY = f"""{_DOCUMENT_ENTITY_SET_CYPHER}OPTIONAL MATCH (entity)-[r]->(other)
+{_NON_SCAFFOLD_EDGE_FILTER_CYPHER}RETURN DISTINCT elementId(entity) AS entity_element_id,
        entity.name AS entity_name,
        {node_type_label_cypher('entity')} AS entity_node_type,
        elementId(r) AS edge_element_id,
@@ -94,16 +103,8 @@ RETURN DISTINCT elementId(entity) AS entity_element_id,
        {node_type_label_cypher('other')} AS to_node_type
 """
 
-_PROVENANCE_STAMP_QUERY = f"""
-MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]-(e:{ENTITY_MARKER_LABEL})
-WITH collect(DISTINCT e) AS entities
-UNWIND entities AS entity
-WITH entities, entity
-MATCH (entity)-[r]->(other)
-WHERE other IN entities
-  AND other <> entity
-  AND NOT type(r) IN [{SCAFFOLD_CYPHER_LIST}]
-SET r.source_document_ids = CASE
+_PROVENANCE_STAMP_QUERY = f"""{_DOCUMENT_ENTITY_SET_CYPHER}MATCH (entity)-[r]->(other)
+{_NON_SCAFFOLD_EDGE_FILTER_CYPHER}SET r.source_document_ids = CASE
     WHEN r.source_document_ids IS NULL THEN [$document_id]
     WHEN $document_id IN r.source_document_ids THEN r.source_document_ids
     ELSE r.source_document_ids + [$document_id]

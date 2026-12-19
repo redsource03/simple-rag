@@ -97,11 +97,13 @@ async def _add(content: str, **kwargs: Any) -> dict[str, Any]:
     return result
 
 
-def _edge_provenance(graph_driver: Any, from_name: str, to_name: str) -> Optional[list[str]]:
+def _edge_provenance(
+    graph_driver: Any, from_name: str, to_name: str, rel: str = "CONTAINS"
+) -> Optional[list[str]]:
     with graph_driver.session(database="neo4j") as session:
         record = session.run(
-            "MATCH (a:__Entity__ {name: $f})-[r:CONTAINS]->(b:__Entity__ {name: $t}) "
-            "RETURN r.source_document_ids AS ids",
+            "MATCH (a:__Entity__ {name: $f})-[r:%s]->(b:__Entity__ {name: $t}) "
+            "RETURN r.source_document_ids AS ids" % rel,
             f=from_name,
             t=to_name,
         ).single()
@@ -234,6 +236,55 @@ class TestDeletePruningSeeded:
         assert _edge_provenance(graph_driver, "AWS", "Shared Task") == [other_id]
         assert _edge_exists(graph_driver, "AWS", "Curated Task", rel="DEPENDS_ON")
 
+    async def test_delete_keeps_curation_created_edge(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        from simple_rag.tools.delete_document import delete_document
+        from simple_rag.tools.upsert_relationship import upsert_relationship
+
+        doc_id, other_id = str(uuid.uuid4()), str(uuid.uuid4())
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (doc:Document {document_id: $doc_id, title: 'Seeded'})
+                CREATE (chunk:Chunk {text: 'x', index: 0})
+                CREATE (chunk)-[:FROM_DOCUMENT]->(doc)
+                CREATE (aws:__Entity__:Task {name: 'AWS'})
+                CREATE (solo:__Entity__:Task {name: 'Solo Task'})
+                CREATE (curated:__Entity__:Task {name: 'Curated Task'})
+                CREATE (aws)-[:FROM_CHUNK]->(chunk)
+                CREATE (solo)-[:FROM_CHUNK]->(chunk)
+                CREATE (aws)-[:CONTAINS {source_document_ids: [$doc_id]}]->(solo)
+                CREATE (other:Document {document_id: $other_id, title: 'Other'})
+                CREATE (chunk2:Chunk {text: 'y', index: 0})
+                CREATE (chunk2)-[:FROM_DOCUMENT]->(other)
+                CREATE (aws)-[:FROM_CHUNK]->(chunk2)
+                """,
+                doc_id=doc_id,
+                other_id=other_id,
+            )
+
+        # The unprovenanced edge is created through the curation tool, not
+        # raw Cypher: upsert_relationship writes no source_document_ids.
+        curated = await upsert_relationship(
+            datasource_id="project-plan",
+            from_name="AWS",
+            from_type="Task",
+            to_name="Curated Task",
+            to_type="Task",
+            relationship_type="DEPENDS_ON",
+        )
+        assert curated["status"] == "success", curated
+        assert curated["endpoints_created"] == 0
+        assert _edge_provenance(graph_driver, "AWS", "Curated Task", rel="DEPENDS_ON") is None
+
+        result = await delete_document(doc_id)
+
+        assert result["status"] == "deleted"
+        assert result["edges_pruned"] == 1
+        assert not _edge_exists(graph_driver, "AWS", "Solo Task")
+        assert _edge_exists(graph_driver, "AWS", "Curated Task", rel="DEPENDS_ON")
+
 
 class TestMergeProvenanceUnion:
     @pytest.fixture(autouse=True)
@@ -276,6 +327,42 @@ class TestMergeProvenanceUnion:
         assert result["status"] == "merged", result
         assert _edge_exists(graph_driver, "Alpha Task", "Beta Milestone")
         assert sorted(_edge_provenance(graph_driver, "Alpha Task", "Beta Milestone")) == [
+            "doc-a",
+            "doc-b",
+        ]
+
+    async def test_conflicting_incoming_edge_unions_provenance(
+        self, graph_driver: Any, ensure_indexes_on_server_graph: None
+    ) -> None:
+        from simple_rag.tools.curation import set_entity_judge
+        from simple_rag.tools.merge_entity import merge_entity
+
+        with graph_driver.session(database="neo4j") as session:
+            session.run(
+                """
+                CREATE (survivor:__Entity__:Task {name: 'Alpha Task', canonical: true})
+                CREATE (source:__Entity__:Task {name: 'alpha task'})
+                CREATE (ms:__Entity__:Milestone {name: 'Beta Milestone'})
+                CREATE (ms)-[:CONTAINS {source_document_ids: ['doc-a']}]->(survivor)
+                CREATE (ms)-[:CONTAINS {source_document_ids: ['doc-b']}]->(source)
+                """
+            )
+
+            async def judge(payload: dict[str, Any]) -> dict[str, Any]:
+                return {
+                    "judgments": [
+                        {"index": i, "verdict": "different", "reason": "fake"}
+                        for i in range(len(payload["candidates"]))
+                    ],
+                    "judge_status": "ok",
+                }
+
+        set_entity_judge(judge)
+        result = await merge_entity(entity_name="alpha task", node_type="Task")
+
+        assert result["status"] == "merged", result
+        assert _edge_exists(graph_driver, "Beta Milestone", "Alpha Task")
+        assert sorted(_edge_provenance(graph_driver, "Beta Milestone", "Alpha Task")) == [
             "doc-a",
             "doc-b",
         ]
