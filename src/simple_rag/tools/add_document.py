@@ -226,12 +226,6 @@ def _choose_winner(records: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]
 
 
 def _next_version(previous_version: Any) -> int:
-    """Version for a replacement of a document with *previous_version*.
-
-    A stored version increases by one. A legacy document with no stored
-    version is implicitly version 1 (its first ingest), so its replacement
-    is version 2.
-    """
     parsed = _coerce_version(previous_version)
     return parsed + 1 if parsed is not None else 2
 
