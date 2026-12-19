@@ -7,9 +7,9 @@ stays free of merge-only machinery:
 - ``merge_nodes`` — the reattach/alias/stamp/delete cascade: every typed
   relationship of the sources is reattached to the survivor (duplicate
   edge-type conflicts dropped, the survivor's existing edge winning), the
-  absorbed names are appended to the survivor's ``aliases`` list, the
-  survivor is stamped ``canonical=true``, and every source node is DETACH
-  DELETEd.
+  absorbed names are appended to
+  the survivor's ``aliases`` list, the survivor is stamped
+  ``canonical=true``, and every source node is DETACH DELETEd.
 - ``ensure_canonical_entity`` — the survivor-creation path: create the
   canonical Entity node for a (Node Type, name) identity when it is missing.
 """
@@ -58,6 +58,36 @@ WITH target, r, dst
 CALL apoc.create.relationship(dst, '{reltype}', properties(r), target) YIELD rel
 RETURN count(rel) AS reattached
 """
+
+_UNION_TEMPLATE = """
+MATCH (target:__Entity__:{target_label})
+WHERE target.name = $target_name
+MATCH (source:__Entity__:{target_label})
+WHERE source.name IS NOT NULL AND {source_match}
+WITH collect(DISTINCT source) AS sources, target
+UNWIND sources AS src
+{absorbed_match}
+WHERE dst <> target
+{existing_match}
+WITH existing, collect(r.source_document_ids) AS absorbed_provenance
+WITH existing, coalesce(existing.source_document_ids, []) AS current,
+     reduce(acc = [], absorbed IN absorbed_provenance |
+       CASE WHEN absorbed IS NULL THEN acc
+            ELSE acc + [doc_id IN absorbed WHERE NOT doc_id IN acc] END) AS absorbed_ids
+WHERE size(absorbed_ids) > 0
+SET existing.source_document_ids = current + [doc_id IN absorbed_ids WHERE NOT doc_id IN current]
+"""
+
+_UNION_DIRECTIONS = (
+    (
+        "MATCH (src)-[r:{reltype}]->(dst)",
+        "MATCH (target)-[existing:{reltype}]->(dst)",
+    ),
+    (
+        "MATCH (src)<-[r:{reltype}]-(dst)",
+        "MATCH (dst)-[existing:{reltype}]->(target)",
+    ),
+)
 
 _FINALIZE_MERGE_QUERY = """
 MATCH (target:__Entity__:{target_label})
@@ -115,6 +145,18 @@ def merge_nodes(
                 record = session.run(query, timeout=timeout, **base_params).single()
                 if record is not None:
                     edges_reattached += int(record["reattached"] or 0)
+            for absorbed_match, existing_match in _UNION_DIRECTIONS:
+                session.run(
+                    _UNION_TEMPLATE.format(
+                        target_label=node_type,
+                        reltype=rel_type,
+                        source_match=_SOURCE_MATCH,
+                        absorbed_match=absorbed_match.format(reltype=rel_type),
+                        existing_match=existing_match.format(reltype=rel_type),
+                    ),
+                    timeout=timeout,
+                    **base_params,
+                )
         record = session.run(
             _FINALIZE_MERGE_QUERY.format(target_label=node_type, source_match=_SOURCE_MATCH),
             timeout=timeout,

@@ -18,6 +18,7 @@ Covers:
 """
 
 import asyncio
+import hashlib
 import logging
 import re
 import uuid
@@ -198,14 +199,18 @@ class TestAddDocumentSuccess:
                 title="Hello",
             )
 
-        mock_pipeline.run_async.assert_awaited_once_with(
-            text="Hello world",
-            document_metadata={
-                "title": "Hello",
-                "document_id": result["document_id"],
-                "datasource_id": "tech-architecture",
-            },
-        )
+        mock_pipeline.run_async.assert_awaited_once()
+        call = mock_pipeline.run_async.await_args
+        assert call.kwargs["text"] == "Hello world"
+        metadata = call.kwargs["document_metadata"]
+        assert metadata["title"] == "Hello"
+        assert metadata["document_id"] == result["document_id"]
+        assert metadata["datasource_id"] == "tech-architecture"
+        assert metadata["version"] == "1"
+        assert metadata["content_hash"] == hashlib.sha256(b"Hello world").hexdigest()
+        assert metadata["ingested_at"]
+        assert "external_id" not in metadata
+        assert "supersedes" not in metadata
 
     def test_add_document_default_tags_is_empty_list(self) -> None:
         """When tags is None, the result defaults to an empty list."""
@@ -380,14 +385,15 @@ class TestTagsPersistence:
                 title="Hello",
             )
 
-        mock_pipeline.run_async.assert_awaited_once_with(
-            text="Hello world",
-            document_metadata={
-                "title": "Hello",
-                "document_id": result["document_id"],
-                "datasource_id": "tech-architecture",
-            },
-        )
+        mock_pipeline.run_async.assert_awaited_once()
+        metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
+        assert metadata["title"] == "Hello"
+        assert metadata["document_id"] == result["document_id"]
+        assert metadata["datasource_id"] == "tech-architecture"
+        assert "tags" not in metadata
+        assert metadata["version"] == "1"
+        assert metadata["content_hash"] == hashlib.sha256(b"Hello world").hexdigest()
+        assert metadata["ingested_at"]
 
     def test_response_echoes_the_stored_tags(self) -> None:
         """The success response's tags field matches the caller's list —
@@ -408,10 +414,7 @@ class TestTagsPersistence:
         assert result["tags"] == tags
         assert metadata["tags"] == ",".join(tags)
 
-    def test_source_stays_echo_only(self) -> None:
-        """``source`` keeps its current echo-only behavior: it is returned in
-        the response but never enters the document metadata (owner decision,
-        2026-12-12 — issue #35 deliberately does not touch it)."""
+    def test_source_is_persisted_via_metadata(self) -> None:
         mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 
@@ -424,7 +427,7 @@ class TestTagsPersistence:
             )
 
         metadata = mock_pipeline.run_async.await_args.kwargs["document_metadata"]
-        assert "source" not in metadata
+        assert metadata["source"] == "https://example.com"
         assert result["source"] == "https://example.com"
 
     def test_ingest_persists_datasource_id_in_metadata(self) -> None:

@@ -1,4 +1,3 @@
-
 import logging
 
 from simple_rag.graph.scaffold import (
@@ -43,7 +42,9 @@ def generate_retrieval_query(
                       > vector.similarity.cosine(best.embedding, $query_vector)
               THEN c ELSE best END) AS evidence_chunk
 ORDER BY hops ASC, neighbor.name ASC"""
-        evidence_field = f",\n         evidence: substring(evidence_chunk.text, 0, {_EVIDENCE_SNIPPET_CHARS})"
+        evidence_field = (
+            f",\n         evidence: substring(evidence_chunk.text, 0, {_EVIDENCE_SNIPPET_CHARS})"
+        )
     else:
         evidence_step = "ORDER BY hops ASC, neighbor.name ASC"
         evidence_field = ""
@@ -98,6 +99,10 @@ RETURN node.text AS chunk_text,
        doc.title AS document_title,
        doc.datasource_id AS datasource_id,
        doc.tags AS tags,
+       doc.ingested_at AS ingested_at,
+       doc.version AS version,
+       doc.content_hash AS content_hash,
+       doc.supersedes AS supersedes,
        entities,
        entities_total,
        score

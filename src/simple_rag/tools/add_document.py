@@ -16,10 +16,12 @@ reports them in the success response as ``failed_chunks``, so callers can
 tell a clean ingest from a partial one.
 """
 
+import hashlib
 import json
 import logging
 import uuid
 from collections import Counter
+from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
 from fastmcp import FastMCP
@@ -72,16 +74,21 @@ RETURN c.index AS chunk_index,
 ORDER BY chunk_index
 """
 
-_DELTA_QUERY = f"""
+_DOCUMENT_ENTITY_SET_CYPHER = f"""
 MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]-(e:{ENTITY_MARKER_LABEL})
 WITH collect(DISTINCT e) AS entities
 UNWIND entities AS entity
 WITH entities, entity
-OPTIONAL MATCH (entity)-[r]->(other)
+"""
+
+_NON_SCAFFOLD_EDGE_FILTER_CYPHER = f"""
 WHERE other IN entities
   AND other <> entity
   AND NOT type(r) IN [{SCAFFOLD_CYPHER_LIST}]
-RETURN DISTINCT elementId(entity) AS entity_element_id,
+"""
+
+_DELTA_QUERY = f"""{_DOCUMENT_ENTITY_SET_CYPHER}OPTIONAL MATCH (entity)-[r]->(other)
+{_NON_SCAFFOLD_EDGE_FILTER_CYPHER}RETURN DISTINCT elementId(entity) AS entity_element_id,
        entity.name AS entity_name,
        {node_type_label_cypher('entity')} AS entity_node_type,
        elementId(r) AS edge_element_id,
@@ -92,11 +99,253 @@ RETURN DISTINCT elementId(entity) AS entity_element_id,
        {node_type_label_cypher('other')} AS to_node_type
 """
 
+_PROVENANCE_STAMP_QUERY = f"""{_DOCUMENT_ENTITY_SET_CYPHER}MATCH (entity)-[r]->(other)
+{_NON_SCAFFOLD_EDGE_FILTER_CYPHER}SET r.source_document_ids = CASE
+    WHEN r.source_document_ids IS NULL THEN [$document_id]
+    WHEN $document_id IN r.source_document_ids THEN r.source_document_ids
+    ELSE r.source_document_ids + [$document_id]
+    END
+RETURN count(r) AS stamped
+"""
+
 _STRIP_BUILDER_CHUNK_SIZE = 5000
 
 _PRUNER_COMPONENT = "pruner"
 _PRUNED_TOP_N = 10
 _ENDPOINT_PRUNED_REASON = PruningReason.INVALID_START_OR_END_NODE
+
+
+def _compute_content_hash(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _encode_tags_property(tags: list[str]) -> str:
+    if any("," in tag for tag in tags):
+        return json.dumps(tags)
+    return ",".join(tags)
+
+
+def _parse_tags_property(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+            except (ValueError, TypeError):
+                parsed = None
+            if isinstance(parsed, list):
+                return [str(item) for item in parsed]
+        return [part.strip() for part in value.split(",") if part.strip()]
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value]
+    return []
+
+
+def _ingested_at_iso(value: Any) -> Any:
+    if value is not None and hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+
+def _parse_ingested_at(value: Any) -> datetime:
+    parsed: Any = None
+    if hasattr(value, "to_native"):
+        try:
+            parsed = value.to_native()
+        except Exception:
+            parsed = None
+    if parsed is None and isinstance(value, datetime):
+        parsed = value
+    if parsed is None and isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+    if not isinstance(parsed, datetime):
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _coerce_version(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return int(text)
+        except ValueError:
+            pass
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+        return int(number) if number.is_integer() else None
+    return None
+
+
+def _version_sort_key(record: dict[str, Any]) -> tuple[int, datetime, str]:
+    version = _coerce_version(record.get("version"))
+    return (
+        version if version is not None else 0,
+        _parse_ingested_at(record.get("ingested_at")),
+        str(record.get("document_id") or ""),
+    )
+
+
+def _choose_winner(records: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    return max(records, key=_version_sort_key, default=None)
+
+
+def _next_version(previous_version: Any) -> int:
+    parsed = _coerce_version(previous_version)
+    return parsed + 1 if parsed is not None else 2
+
+
+def _build_document_metadata(
+    *,
+    title: str,
+    document_id: str,
+    datasource_id: str,
+    source: Optional[str],
+    tags: Optional[list[str]],
+    external_id: Optional[str],
+    version: int,
+    ingested_at: str,
+    content_hash: str,
+    supersedes: Optional[str],
+) -> dict[str, str]:
+    metadata: dict[str, str] = {
+        "title": title,
+        "document_id": document_id,
+        "datasource_id": datasource_id,
+        "version": str(version),
+        "ingested_at": ingested_at,
+        "content_hash": content_hash,
+    }
+    if source:
+        metadata["source"] = source
+    if tags:
+        metadata["tags"] = _encode_tags_property(tags)
+    if external_id:
+        metadata["external_id"] = external_id
+    if supersedes:
+        metadata["supersedes"] = supersedes
+    return metadata
+
+
+_DOCUMENT_LOOKUP_FIELDS = (
+    "d.document_id AS document_id, d.title AS title, d.source AS source, "
+    "d.tags AS tags, d.datasource_id AS datasource_id, "
+    "d.external_id AS external_id, d.version AS version, "
+    "d.content_hash AS content_hash, d.ingested_at AS ingested_at, "
+    "d.supersedes AS supersedes"
+)
+
+_LOOKUP_BY_EXTERNAL_QUERY = f"""
+MATCH (d:Document)
+WHERE d.external_id = $external_id
+  AND ($datasource_id IS NULL OR d.datasource_id = $datasource_id)
+RETURN {_DOCUMENT_LOOKUP_FIELDS}
+"""
+
+_LOOKUP_BY_ID_QUERY = f"""
+MATCH (d:Document)
+WHERE d.document_id = $document_id
+RETURN {_DOCUMENT_LOOKUP_FIELDS}
+"""
+
+
+def _lookup_documents_by_external_id(
+    external_id: str, datasource_id: Optional[str] = None
+) -> list[dict[str, Any]]:
+    driver = _get_driver()
+    with driver.session(database=Neo4jConfig.from_env().database) as session:
+        return [
+            record.data()
+            for record in session.run(
+                _LOOKUP_BY_EXTERNAL_QUERY,
+                external_id=external_id,
+                datasource_id=datasource_id,
+                timeout=write_transaction_timeout(),
+            )
+        ]
+
+
+def _lookup_document_by_id(document_id: str) -> Optional[dict[str, Any]]:
+    driver = _get_driver()
+    with driver.session(database=Neo4jConfig.from_env().database) as session:
+        record = session.run(
+            _LOOKUP_BY_ID_QUERY, document_id=document_id, timeout=write_transaction_timeout()
+        ).single()
+    return record.data() if record is not None else None
+
+
+def _build_duplicate_report(records: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    winner = _choose_winner(records)
+    if winner is None:
+        return None
+    return {
+        "existing_document_id": winner.get("document_id"),
+        "version": winner.get("version"),
+        "external_id": winner.get("external_id"),
+        "datasource_id": winner.get("datasource_id"),
+    }
+
+
+_TYPED_FRESHNESS_QUERY = """
+MATCH (d:Document {document_id: $document_id})
+SET d.version = toInteger(d.version), d.ingested_at = datetime(d.ingested_at)
+RETURN d.version AS version, d.ingested_at AS ingested_at
+"""
+
+_CORRECT_VERSION_QUERY = """
+MATCH (d:Document {document_id: $document_id})
+SET d.version = $version
+RETURN d.version AS version
+"""
+
+
+def _run_best_effort_document_query(
+    query: str, *, document_id: str, action: str, **params: Any
+) -> bool:
+    try:
+        driver = _get_driver()
+        with driver.session(database=Neo4jConfig.from_env().database) as session:
+            session.run(
+                query, document_id=document_id, timeout=write_transaction_timeout(), **params
+            ).single()
+        return True
+    except Exception:
+        logger.warning(
+            "add_document: %s failed for document_id=%s",
+            action,
+            document_id,
+            exc_info=True,
+        )
+        return False
+
+
+def _apply_typed_freshness(document_id: str) -> None:
+    _run_best_effort_document_query(
+        _TYPED_FRESHNESS_QUERY, document_id=document_id, action="typed-freshness conversion"
+    )
+
+
+def _correct_document_version(document_id: str, version: int) -> bool:
+    return _run_best_effort_document_query(
+        _CORRECT_VERSION_QUERY,
+        document_id=document_id,
+        action="version correction",
+        version=version,
+    )
 
 
 def _build_graph_delta(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
@@ -211,6 +460,28 @@ def _fetch_graph_delta(document_id: str) -> dict[str, list[dict[str, Any]]]:
         )
         return {"entities": [], "edges": []}
     return _build_graph_delta(rows)
+
+
+def _stamp_edge_provenance(document_id: str) -> bool:
+    try:
+        driver = _get_driver()
+        with driver.session(database=Neo4jConfig.from_env().database) as session:
+            list(
+                session.run(
+                    _PROVENANCE_STAMP_QUERY,
+                    document_id=document_id,
+                    timeout=write_transaction_timeout(),
+                )
+            )
+        return True
+    except Exception:
+        logger.warning(
+            "add_document: provenance stamping failed; edge provenance may "
+            "be incomplete for this version (document_id=%s)",
+            document_id,
+            exc_info=True,
+        )
+        return False
 
 
 def _build_failed_chunks(rows: Iterable[Any]) -> list[dict[str, Any]]:
@@ -381,9 +652,7 @@ def _build_pruned_report(stats: Any) -> dict[str, Any]:
     ]
     node_counts = Counter(item["label"] for item in nodes if item.get("label"))
     rel_counts = Counter(
-        item["label"]
-        for item in rels
-        if item.get("label") and not _is_endpoint_pruned(item)
+        item["label"] for item in rels if item.get("label") and not _is_endpoint_pruned(item)
     )
     return {
         "nodes": len(nodes),
@@ -411,111 +680,36 @@ def _read_pruned(pipeline: Any, result: Any, datasource_id: str) -> dict[str, An
         return _build_pruned_report(None)
 
 
-async def add_document(
+async def _ingest_document(
+    *,
     datasource_id: str,
     content: str,
     title: str,
     source: Optional[str] = None,
     tags: Optional[list[str]] = None,
     schema_extension: Optional[dict[str, Any]] = None,
+    external_id: Optional[str] = None,
+    version: int = 1,
+    ingested_at: Optional[str] = None,
+    supersedes: Optional[str] = None,
+    document_id: Optional[str] = None,
+    check_duplicate: bool = False,
 ) -> dict[str, Any]:
-    """Add a document to the knowledge graph via SimpleKGPipeline.
-
-    ``document_id`` is a uuid4 generated per ingest, returned in the success
-    response and attached to the Document node as a property (via document
-    metadata). It is the caller's stable handle for the ingested document:
-    persist it and refer to the document by it. Re-ingesting the same
-    content intentionally produces a new id, and future tools must MATCH on
-    the ``document_id`` property — never on node identity. The
-    ``datasource_id`` is also stored as metadata on the document.
-
-    Args:
-        datasource_id: The schema identifier (e.g., ``"tech-architecture"``).
-        content: The full document content to process.
-        title: A descriptive title for the document.
-        source: Optional source of the document (URL, file path, author).
-        tags: Optional free-form tags for categorizing the document. When a
-            non-empty list is provided, the tags are persisted on the
-            Document node as a single comma-joined string property (via
-            document metadata — the library's metadata channel carries only
-            string values), so future read tools can match documents by tag.
-            Omitted or empty lists leave no tags property on the node
-            (documents ingested before this change simply lack it — no
-            backfill).
-        schema_extension: Optional additive extension of the ``datasource_id``
-            schema, an object with optional keys ``node_types`` (list of
-            names), ``relationship_types`` (list of names) and ``patterns``
-            (list of ``[source, relationship, target]`` triples). The base
-            schema stays authoritative; redeclaring a base name is harmless.
-            Reserved labels (Document, Chunk, __Entity__, __KGBuilder__),
-            scaffold relationship types (FROM_DOCUMENT, FROM_CHUNK,
-            NEXT_CHUNK), invalid identifiers, undeclared pattern endpoints,
-            new relationship types used in no pattern, and more than 10 node
-            types / 10 relationship types / 20 patterns reject the whole call
-            before anything is ingested. The applied extension is stored on
-            the Document as a JSON string and echoed in the response. Use it
-            when ``pruned`` reports types the base schema lacked: delete the
-            document, then re-ingest with an extension.
-
-    Returns:
-        On success:
-            {
-                "status": "success",
-                "document_id": str,
-                "title": str,
-                "entities_extracted": int,
-                "relationships_extracted": int,
-                "chunks_total": int,
-                "failed_chunks": [{"index": int, "text_preview": str}],
-                "entities": [{"element_id": str, "name": str, "node_type": str}],
-                "relationships": [
-                    {"element_id": str, "type": str,
-                     "from": {"name": str, "node_type": str},
-                     "to": {"name": str, "node_type": str}}
-                ],
-                "source": str | None,
-                "tags": list[str],
-                "pruned": {"nodes": int, "relationships": int,
-                           "node_types": [{"type": str, "count": int}],
-                           "relationship_types": [{"type": str, "count": int}]},
-                "schema_extension": dict (only when one was applied),
-                "message": str,
-            }
-        ``pruned`` reports what the schema dropped: total pruned nodes and
-        relationships, plus the distinct rejected node and relationship types
-        with counts (top 10 each; relationships dropped only because an
-        endpoint was pruned are not listed as separate causes). Best-effort:
-        a read failure reports zeros.
-        ``chunks_total`` is the count of all Chunk nodes for the document
-        (0 also covers a failed detection query — see ``_detect_failed_chunks``);
-        ``failed_chunks`` lists the chunks whose extraction silently
-        produced zero entities (each with its chunk index and a bounded
-        text preview), ordered by chunk index — empty when ingestion was
-        clean, but always present so the response shape is stable.
-        ``entities`` and ``relationships`` describe the document's graph
-        delta — the Entity nodes attached to its chunks and the typed
-        entity-to-entity edges among them, each with its (informational)
-        element id. Scaffold relationships (FROM_DOCUMENT, FROM_CHUNK,
-        NEXT_CHUNK) are excluded. Both lists are always present; a failed
-        delta query degrades them to empty lists.
-        On failure:
-            {
-                "status": "error",
-                "title": str,
-                "error": str,
-            }
-    """
-    document_id = str(uuid.uuid4())
-    document_metadata: dict[str, str] = {
-        "title": title,
-        "document_id": document_id,
-        "datasource_id": datasource_id,
-    }
-    if tags:
-        # The library's DocumentInfo.metadata is Dict[str, str] (verified
-        # against 1.24.0; the contract tests pin it), so tags ride the
-        # metadata merge as a single comma-joined string.
-        document_metadata["tags"] = ",".join(tags)
+    document_id = document_id or str(uuid.uuid4())
+    ingested_at = ingested_at or datetime.now(timezone.utc).isoformat()
+    content_hash = _compute_content_hash(content)
+    document_metadata = _build_document_metadata(
+        title=title,
+        document_id=document_id,
+        datasource_id=datasource_id,
+        source=source,
+        tags=tags,
+        external_id=external_id,
+        version=version,
+        ingested_at=ingested_at,
+        content_hash=content_hash,
+        supersedes=supersedes,
+    )
     try:
         pipeline_kwargs: dict[str, Any] = {"document_title": title}
         applied_extension: Optional[dict[str, Any]] = None
@@ -537,15 +731,22 @@ async def add_document(
         # _get_kg_pipeline validates datasource_id via schema_loader internally
         kg_pipeline = _get_kg_pipeline(datasource_id, **pipeline_kwargs)
 
-        # Run the knowledge graph pipeline on the text. The title travels as
-        # document metadata so the library's lexical graph writes it onto the
-        # Document node (its create_document_node merges document metadata
-        # into the node properties) — the search tool's retrieval query reads
-        # doc.title back out, so without this every result row would carry
-        # document_title=None. The per-ingest document_id rides the same
-        # mechanism, landing on the node as a directly queryable property,
-        # as do the caller's tags when a non-empty list is supplied (issue
-        # #35: omitted and empty lists both leave no tags property).
+        duplicate: Optional[dict[str, Any]] = None
+        if check_duplicate and external_id:
+            try:
+                duplicate = _build_duplicate_report(
+                    _lookup_documents_by_external_id(external_id, datasource_id)
+                )
+            except Exception:
+                logger.warning(
+                    "add_document: duplicate check failed; ingesting without a "
+                    "duplicate flag (datasource_id=%r, external_id=%r)",
+                    datasource_id,
+                    external_id,
+                    exc_info=True,
+                )
+                duplicate = None
+
         result = await kg_pipeline.run_async(
             text=content,
             document_metadata=document_metadata,
@@ -566,10 +767,13 @@ async def add_document(
             )
 
         strip_builder_labels()
+        _apply_typed_freshness(document_id)
 
         failed_chunks, chunks_total = _detect_failed_chunks(document_id)
 
         graph_delta = _fetch_graph_delta(document_id)
+
+        provenance_stamped = _stamp_edge_provenance(document_id)
 
         if failed_chunks:
             logger.warning(
@@ -594,6 +798,13 @@ async def add_document(
             "source": source,
             "tags": tags or [],
             "pruned": pruned,
+            "external_id": external_id,
+            "version": version,
+            "content_hash": content_hash,
+            "ingested_at": ingested_at,
+            "supersedes": supersedes,
+            "duplicate": duplicate,
+            "provenance_stamped": provenance_stamped,
             "message": "Extracted entities and relationships",
         }
         if applied_extension is not None:
@@ -624,3 +835,94 @@ async def add_document(
             "title": title,
             "error": str(exc),
         }
+
+
+async def add_document(
+    datasource_id: str,
+    content: str,
+    title: str,
+    source: Optional[str] = None,
+    tags: Optional[list[str]] = None,
+    schema_extension: Optional[dict[str, Any]] = None,
+    external_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Add a document to the knowledge graph via SimpleKGPipeline.
+
+    ``document_id`` is a uuid4 generated per ingest, returned in the success
+    response and attached to the Document node as a property (via document
+    metadata). It is the caller's stable handle for the ingested document:
+    persist it and refer to the document by it. Re-ingesting the same
+    content intentionally produces a new id, and future tools must MATCH on
+    the ``document_id`` property — never on node identity. The
+    ``datasource_id`` is also stored as metadata on the document.
+
+    The logical identity of the document is the pair
+    ``(datasource_id, external_id)``; when ``external_id`` is supplied it is
+    persisted on the Document alongside ``source``, ``ingested_at``,
+    ``content_hash`` and ``version`` (1 for a first ingest). Adding with an
+    ``external_id`` that already has an active version still ingests, but
+    the response flags it under ``duplicate`` naming the existing version —
+    use ``replace_document`` to supersede instead. This tool never
+    auto-replaces.
+
+    Args:
+        datasource_id: The schema identifier (e.g., ``"tech-architecture"``).
+        content: The full document content to process.
+        title: A descriptive title for the document.
+        source: Optional source of the document (URL, file path, author);
+            persisted on the Document.
+        tags: Optional free-form tags for categorizing the document. When a
+            non-empty list is provided, the tags are persisted on the
+            Document node as a single string property (via document
+            metadata — the library's metadata channel carries only string
+            values), so future read tools can match documents by tag.
+            Comma-joined normally; JSON-encoded when a tag contains a comma,
+            so such tags round-trip losslessly on replacement.
+            Omitted or empty lists leave no tags property on the node
+            (documents ingested before this change simply lack it — no
+            backfill).
+        schema_extension: Optional additive extension of the ``datasource_id``
+            schema, an object with optional keys ``node_types`` (list of
+            names), ``relationship_types`` (list of names) and ``patterns``
+            (list of ``[source, relationship, target]`` triples). The base
+            schema stays authoritative; redeclaring a base name is harmless.
+            Reserved labels (Document, Chunk, __Entity__, __KGBuilder__),
+            scaffold relationship types (FROM_DOCUMENT, FROM_CHUNK,
+            NEXT_CHUNK), invalid identifiers, undeclared pattern endpoints,
+            new relationship types used in no pattern, and more than 10 node
+            types / 10 relationship types / 20 patterns reject the whole call
+            before anything is ingested. The applied extension is stored on
+            the Document as a JSON string and echoed in the response.
+        external_id: Optional caller-supplied stable identity for the
+            logical document, scoped by ``datasource_id``. Persisted on the
+            Document; ``replace_document`` targets a document by it.
+
+    Returns:
+        On success a dict with ``status`` ``"success"``, ``document_id``,
+        ``title``, ``entities_extracted``, ``relationships_extracted``,
+        ``chunks_total``, ``failed_chunks``, ``entities``,
+        ``relationships``, ``source``, ``tags``, ``pruned``,
+        ``external_id``, ``version``, ``content_hash``, ``ingested_at``,
+        ``supersedes`` (None for a first ingest), ``duplicate`` (None, or a
+        dict naming the existing version when ``external_id`` was already
+        active), ``provenance_stamped`` (False when post-ingest edge
+        provenance stamping failed — the ingest itself still succeeded, but
+        deletion may prune incompletely for this version), ``message``, and
+        ``schema_extension`` only when one was applied. On failure:
+            {
+                "status": "error",
+                "title": str,
+                "error": str,
+            }
+    """
+    return await _ingest_document(
+        datasource_id=datasource_id,
+        content=content,
+        title=title,
+        source=source,
+        tags=tags,
+        schema_extension=schema_extension,
+        external_id=external_id,
+        version=1,
+        check_duplicate=True,
+    )

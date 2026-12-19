@@ -480,6 +480,10 @@ class TestFormatChunkResult:
             "document_title": "Project plan",
             "datasource_id": "project-plan",
             "tags": ["planning"],
+            "ingested_at": "2026-12-19T00:00:00+00:00",
+            "version": 2,
+            "content_hash": "abc123",
+            "supersedes": "doc-0",
             "entities": [{"name": "Q3 Launch", "type": "Task"}],
         }
 
@@ -492,9 +496,59 @@ class TestFormatChunkResult:
             "document_title": "Project plan",
             "datasource_id": "project-plan",
             "tags": ["planning"],
+            "ingested_at": "2026-12-19T00:00:00+00:00",
+            "version": 2,
+            "content_hash": "abc123",
+            "supersedes": "doc-0",
             "entities": [{"name": "Q3 Launch", "type": "Task"}],
             "entities_total": None,
         }
+
+    def test_format_chunk_result_serializes_neo4j_datetime_ingested_at(self) -> None:
+        import datetime
+
+        from neo4j.time import DateTime
+
+        from simple_rag.tools.search import _format_chunk_result
+
+        record = {
+            "chunk_text": "Ship the Q3 release",
+            "score": 0.87,
+            "document_id": "doc-1",
+            "document_title": "Project plan",
+            "datasource_id": "project-plan",
+            "tags": ["planning"],
+            "ingested_at": DateTime.from_native(
+                datetime.datetime(2026, 12, 19, 12, 0, 0, tzinfo=datetime.timezone.utc)
+            ),
+            "version": 2,
+            "content_hash": "abc123",
+            "supersedes": "doc-0",
+            "entities": [],
+        }
+
+        item = _format_chunk_result(record)
+
+        assert item.metadata["ingested_at"] == "2026-12-19T12:00:00.000000000+00:00"
+        assert isinstance(item.model_dump_json(), str)
+
+    def test_format_chunk_result_legacy_document_has_null_freshness(self) -> None:
+        from simple_rag.tools.search import _format_chunk_result
+
+        record = {
+            "chunk_text": "old chunk",
+            "score": 0.5,
+            "document_id": "doc-legacy",
+            "document_title": "Legacy",
+            "datasource_id": None,
+            "tags": None,
+            "entities": [],
+        }
+        item = _format_chunk_result(record)
+        assert item.metadata["ingested_at"] is None
+        assert item.metadata["version"] is None
+        assert item.metadata["content_hash"] is None
+        assert item.metadata["supersedes"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -599,9 +653,7 @@ class TestSearchModes:
                 "simple_rag.tools.search.HybridCypherRetriever",
                 return_value=mock_retriever,
             ) as mock_hybrid,
-            patch(
-                "simple_rag.tools.search.VectorCypherRetriever"
-            ) as mock_vector,
+            patch("simple_rag.tools.search.VectorCypherRetriever") as mock_vector,
         ):
             result = asyncio.run(search(query="test"))
 
@@ -631,9 +683,7 @@ class TestSearchModes:
                     embed_query=MagicMock(return_value=_QUERY_VECTOR),
                 ),
             ),
-            patch(
-                "simple_rag.tools.search.HybridCypherRetriever"
-            ) as mock_hybrid,
+            patch("simple_rag.tools.search.HybridCypherRetriever") as mock_hybrid,
             patch(
                 "simple_rag.tools.search.VectorCypherRetriever",
                 return_value=mock_retriever,

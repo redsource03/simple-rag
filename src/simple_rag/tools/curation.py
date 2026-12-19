@@ -198,9 +198,13 @@ def validate_identifier(token: str, kind: str) -> str:
 
 
 def _exists_in_graph(cypher: str) -> bool:
-    driver = _get_driver()
-    with driver.session(database=Neo4jConfig.from_env().database) as session:
-        return session.run(cypher).single() is not None
+    try:
+        driver = _get_driver()
+        with driver.session(database=Neo4jConfig.from_env().database) as session:
+            return session.run(cypher).single() is not None
+    except Exception:
+        logger.warning("graph existence check failed; treating as not in graph", exc_info=True)
+        return False
 
 
 def _node_type_in_graph(node_type: str) -> bool:
@@ -217,9 +221,16 @@ def _relationship_type_in_graph(relationship_type: str) -> bool:
 
 
 def graph_relationship_types() -> list[str]:
-    driver = _get_driver()
-    with driver.session(database=Neo4jConfig.from_env().database) as session:
-        rows = list(session.run("CALL db.relationshipTypes() YIELD relationshipType"))
+    try:
+        driver = _get_driver()
+        with driver.session(database=Neo4jConfig.from_env().database) as session:
+            rows = list(session.run("CALL db.relationshipTypes() YIELD relationshipType"))
+    except Exception:
+        logger.warning(
+            "graph relationship-types read failed; falling back to schema vocabulary",
+            exc_info=True,
+        )
+        return []
     return [
         row["relationshipType"]
         for row in rows

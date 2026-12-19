@@ -269,7 +269,11 @@ class TestUpsertRelationship:
         from simple_rag.tools.upsert_relationship import upsert_relationship
 
         driver = _mock_driver()
-        with patch("simple_rag.tools.upsert_relationship._get_driver", return_value=driver):
+        graph_driver = _mock_driver()
+        with (
+            patch("simple_rag.tools.upsert_relationship._get_driver", return_value=driver),
+            patch("simple_rag.tools.curation._get_driver", return_value=graph_driver),
+        ):
             result = _run(
                 upsert_relationship(
                     datasource_id="project-plan",
@@ -289,7 +293,10 @@ class TestUpsertRelationship:
         from simple_rag.tools.upsert_relationship import upsert_relationship
 
         driver = _mock_driver()
-        with patch("simple_rag.tools.upsert_relationship._get_driver", return_value=driver):
+        with (
+            patch("simple_rag.tools.upsert_relationship._get_driver", return_value=driver),
+            patch("simple_rag.tools.curation._get_driver", return_value=driver),
+        ):
             result = _run(
                 upsert_relationship(
                     datasource_id="project-plan",
@@ -666,6 +673,10 @@ class TestMergeEntityRefusal:
             patch("simple_rag.tools.merge_entity._get_driver", return_value=driver),
             patch("simple_rag.tools.merge_entity.find_entities_by_identity", return_value=sources),
             patch("simple_rag.tools.merge_entity.fetch_candidate_pool", return_value=pool),
+            patch(
+                "simple_rag.tools.merge_entity.merge_nodes",
+                return_value={"sources_deleted": 0, "edges_reattached": 0},
+            ),
         ):
             result = _run(module.merge_entity(entity_name="FB", node_type="Organization"))
 
@@ -698,6 +709,10 @@ class TestMergeEntityRefusal:
             patch("simple_rag.tools.merge_entity._get_driver", return_value=driver),
             patch("simple_rag.tools.merge_entity.find_entities_by_identity", return_value=sources),
             patch("simple_rag.tools.merge_entity.fetch_candidate_pool", return_value=pool),
+            patch(
+                "simple_rag.tools.merge_entity.merge_nodes",
+                return_value={"sources_deleted": 0, "edges_reattached": 0},
+            ),
         ):
             result = _run(module.merge_entity(entity_name="FB", node_type="Organization"))
 
