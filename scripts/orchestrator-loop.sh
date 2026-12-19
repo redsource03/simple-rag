@@ -112,7 +112,7 @@ echo "Orchestrator loop: interval=${INTERVAL} (${INTERVAL_SECONDS}s), ${BRANCH_A
 
 while true; do
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] === Running issue-orchestrator (base=$BASE_BRANCH, branch=$INTEGRATION_BRANCH, model=$MODEL) ==="
-    opencode run --model "${MODEL}" "@issue-orchestrator $BRANCH_ARGS --integration_branch=$INTEGRATION_BRANCH"
+    opencode run --model "${MODEL}" "@full-orchestrator $BRANCH_ARGS --integration_branch=$INTEGRATION_BRANCH"
     echo ""
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] === Done. Sleeping ${INTERVAL_SECONDS}s ==="
     sleep "$INTERVAL_SECONDS"
