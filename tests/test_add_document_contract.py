@@ -210,10 +210,6 @@ class TestDocumentMetadataMergeContract:
             )
 
     def test_freshness_fields_merge_as_strings_then_convert(self) -> None:
-        """Issue #46: external_id/version/ingested_at/content_hash/supersedes
-        ride the string-only metadata channel and merge onto the Document;
-        typed conversion (toInteger/datetime) happens post-ingest, keyed on
-        document_id — pinned by the query shape in add_document."""
         from neo4j_graphrag.components.lexical_graph import LexicalGraphBuilder
         from neo4j_graphrag.components.types import DocumentInfo
         from simple_rag.tools.add_document import _TYPED_FRESHNESS_QUERY

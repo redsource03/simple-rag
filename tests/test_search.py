@@ -505,7 +505,6 @@ class TestFormatChunkResult:
         }
 
     def test_format_chunk_result_serializes_neo4j_datetime_ingested_at(self) -> None:
-        """A typed Neo4j DateTime becomes a JSON-serializable ISO string."""
         import datetime
 
         from neo4j.time import DateTime
@@ -534,7 +533,6 @@ class TestFormatChunkResult:
         assert isinstance(item.model_dump_json(), str)
 
     def test_format_chunk_result_legacy_document_has_null_freshness(self) -> None:
-        """Legacy documents ingested before freshness fields report nulls."""
         from simple_rag.tools.search import _format_chunk_result
 
         record = {

@@ -1,11 +1,3 @@
-"""Unit tests for document identity / freshness shaping (issue #46).
-
-Pure shaping only (no driver): content hashing, version assignment,
-preserve-if-omitted defaults, winner choice, duplicate shaping, and the
-typed-freshness write shape. Tool-boundary behaviour is covered by the
-integration suite in tests/integration/test_replace_document.py.
-"""
-
 import asyncio
 import hashlib
 from typing import Any
@@ -165,8 +157,6 @@ class TestChooseWinner:
             },
         ]
         assert _choose_winner(records)["document_id"] == "b"
-        # A Neo4j DateTime with 9 fractional digits vs a 6-digit ISO string
-        # at the same instant fall through to the document_id tie-break.
         from neo4j.time import DateTime
 
         tied = [
@@ -420,7 +410,6 @@ class TestReplaceValidation:
         assert result["previous_version"] == 3
         assert result["chunks_deleted"] == 1
         assert result["deleted"] == summary
-        # Ingest happened before the delete.
         assert ingest.call_args.kwargs["supersedes"] == "old-1"
         assert ingest.call_args.kwargs["version"] == 4
         delete.assert_called_once_with("old-1")
@@ -500,9 +489,6 @@ class TestReplaceByDocumentIdExternalId:
 
 
 class TestBothIdentifiersCrossDatasource:
-    """Identity is (datasource_id, external_id): a same key under another
-    Data Source must not block or ambiguate a lookup disambiguated by
-    document_id (latest PR review, issue #46)."""
 
     def _fake_lookup(self, pool: dict[str, list[dict[str, Any]]]) -> Any:
         def fake_lookup(external_id: str, datasource_id: Any = None) -> list[dict[str, Any]]:
@@ -566,7 +552,6 @@ class TestBothIdentifiersCrossDatasource:
         assert result["status"] == "replaced", result
         assert result["document_id"] == "new-1"
         assert result["previous_document_id"] == "old-1"
-        # The external lookup is scoped to the document_id target's Data Source.
         assert lookup.call_args_list[0].args == ("doc-42", "project-plan")
         ingest.assert_called_once()
         delete.assert_called_once_with("old-1")
@@ -638,9 +623,6 @@ class TestBothIdentifiersCrossDatasource:
 
 
 class TestReconcileLookupFailure:
-    """A driver failure inside reconciliation after a successful ingest must
-    surface as supersede_failed naming both ids, not raise (latest PR
-    review, issue #46)."""
 
     async def test_post_delete_reconcile_lookup_failure_is_supersede_failed(self) -> None:
         from simple_rag.tools.replace_document import replace_document

@@ -96,9 +96,6 @@ class TestReplaceDocumentRoundTrip:
     async def test_replace_by_external_id_bumps_version_and_deletes_old(
         self, llm_enabled: None, ensure_indexes_on_server_graph: None
     ) -> None:
-        """Issue #46: real add → real replace by external_id. Fail-loud like
-        the add/search round trip; assertions on structured returns and
-        identity, never on extracted text wording."""
         from simple_rag.tools.add_document import add_document
         from simple_rag.tools.replace_document import replace_document
 

@@ -101,13 +101,7 @@ _PRUNED_TOP_N = 10
 _ENDPOINT_PRUNED_REASON = PruningReason.INVALID_START_OR_END_NODE
 
 
-# ---------------------------------------------------------------------------
-# Document identity / freshness (issue #46)
-# ---------------------------------------------------------------------------
-
-
 def _compute_content_hash(content: str) -> str:
-    """SHA-256 hex digest of *content* exactly as received (no normalisation)."""
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
@@ -189,12 +183,6 @@ def _parse_ingested_at(value: Any) -> datetime:
 
 
 def _coerce_version(value: Any) -> Optional[int]:
-    """*value* as an int, or None when it is not int-coercible.
-
-    Rejects booleans and non-integral numbers (``2.9``, ``"2.5"``) instead
-    of silently truncating them: a truncated version would let a
-    replacement reuse a version number already in the graph.
-    """
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -234,7 +222,6 @@ def _version_sort_key(record: dict[str, Any]) -> tuple[int, datetime, str]:
 
 
 def _choose_winner(records: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """The winning record among active versions, or None for an empty input."""
     return max(records, key=_version_sort_key, default=None)
 
 
@@ -313,11 +300,6 @@ RETURN {_DOCUMENT_LOOKUP_FIELDS}
 def _lookup_documents_by_external_id(
     external_id: str, datasource_id: Optional[str] = None
 ) -> list[dict[str, Any]]:
-    """All Document records carrying *external_id* (optionally scoped).
-
-    Scoped by ``datasource_id`` when given: the same external key under a
-    different Data Source is a different logical document.
-    """
     driver = _get_driver()
     with driver.session(database=Neo4jConfig.from_env().database) as session:
         return [
@@ -332,7 +314,6 @@ def _lookup_documents_by_external_id(
 
 
 def _lookup_document_by_id(document_id: str) -> Optional[dict[str, Any]]:
-    """The Document record for *document_id*, or None when there is none."""
     driver = _get_driver()
     with driver.session(database=Neo4jConfig.from_env().database) as session:
         record = session.run(
@@ -342,11 +323,6 @@ def _lookup_document_by_id(document_id: str) -> Optional[dict[str, Any]]:
 
 
 def _build_duplicate_report(records: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """Shape existing active versions of an external_id into a duplicate flag.
-
-    Pure shaping: None when the identity has no active version, otherwise the
-    winning existing version (per ``_choose_winner``).
-    """
     winner = _choose_winner(records)
     if winner is None:
         return None
@@ -374,12 +350,6 @@ RETURN d.version AS version
 def _run_best_effort_document_query(
     query: str, *, document_id: str, action: str, **params: Any
 ) -> bool:
-    """Run a single-document write; a failure warns and returns False.
-
-    Best-effort like the staging-label strip: the document is already
-    committed when these run, so a failure degrades to a warning instead of
-    failing the ingest around it.
-    """
     try:
         driver = _get_driver()
         with driver.session(database=Neo4jConfig.from_env().database) as session:
@@ -398,14 +368,12 @@ def _run_best_effort_document_query(
 
 
 def _apply_typed_freshness(document_id: str) -> None:
-    """Convert the string-carried ``version``/``ingested_at`` to typed values."""
     _run_best_effort_document_query(
         _TYPED_FRESHNESS_QUERY, document_id=document_id, action="typed-freshness conversion"
     )
 
 
 def _correct_document_version(document_id: str, version: int) -> bool:
-    """Set a Document's ``version`` to *version* (reconciliation correction)."""
     return _run_best_effort_document_query(
         _CORRECT_VERSION_QUERY,
         document_id=document_id,
@@ -739,20 +707,6 @@ async def _ingest_document(
     document_id: Optional[str] = None,
     check_duplicate: bool = False,
 ) -> dict[str, Any]:
-    """Shared ingestion path for ``add_document`` and ``replace_document``.
-
-    Runs the SimpleKGPipeline and all post-ingest reporting (extraction
-    counts, pruning, staging-label cleanup, typed-freshness conversion,
-    failed-chunk detection, graph delta) exactly once, so the two tools
-    cannot drift apart. ``version``/``ingested_at``/``content_hash``/
-    ``supersedes``/``external_id``/``source`` land on the Document via the
-    string-only metadata channel (see ``_build_document_metadata``), with
-    ``version`` and ``ingested_at`` converted to typed values afterwards.
-
-    Returns the success dict (including ``external_id``, ``version``,
-    ``content_hash``, ``ingested_at``, ``supersedes`` and, when
-    ``check_duplicate`` is set, ``duplicate``) or an error dict.
-    """
     document_id = document_id or str(uuid.uuid4())
     ingested_at = ingested_at or datetime.now(timezone.utc).isoformat()
     content_hash = _compute_content_hash(content)

@@ -206,7 +206,6 @@ class TestAddDocumentSuccess:
         assert metadata["title"] == "Hello"
         assert metadata["document_id"] == result["document_id"]
         assert metadata["datasource_id"] == "tech-architecture"
-        # Issue #46 freshness fields ride the string-only metadata channel.
         assert metadata["version"] == "1"
         assert metadata["content_hash"] == hashlib.sha256(b"Hello world").hexdigest()
         assert metadata["ingested_at"]
@@ -392,7 +391,6 @@ class TestTagsPersistence:
         assert metadata["document_id"] == result["document_id"]
         assert metadata["datasource_id"] == "tech-architecture"
         assert "tags" not in metadata
-        # Freshness fields are always present on the metadata channel.
         assert metadata["version"] == "1"
         assert metadata["content_hash"] == hashlib.sha256(b"Hello world").hexdigest()
         assert metadata["ingested_at"]
@@ -417,8 +415,6 @@ class TestTagsPersistence:
         assert metadata["tags"] == ",".join(tags)
 
     def test_source_is_persisted_via_metadata(self) -> None:
-        """Issue #46: ``source`` now rides the document-metadata channel onto
-        the Document node (previously echo-only), alongside the response."""
         mock_pipeline, mock_result = _make_mock_pipeline()
         mock_pipeline.run_async = AsyncMock(return_value=mock_result)
 

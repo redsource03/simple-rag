@@ -1,32 +1,3 @@
-"""replace_document MCP tool — ingest a new version, then delete the old one.
-
-Replacement targets a logical document by its identity: the pair
-``(datasource_id, external_id)`` recorded by ``add_document``, or by the
-per-ingest ``document_id`` for legacy documents ingested before identity
-existed. The flow ingests the new version first (fresh ``document_id``,
-incremented version, new timestamp/hash, ``supersedes`` pointing at the old
-id) and only then deletes the previous version through the existing
-cascade, so a failed ingest leaves the old version live. An identical
-re-submission (same content hash) is a no-op. After the delete, a
-reconciliation sweep deletes any other active versions of the same
-identity except the winner (by version, then ``ingested_at``, then
-``document_id``), whose recorded version is corrected to be strictly
-greater than any version it displaced.
-
-Replacement is serialised per lookup key in-process (by ``external_id``
-with the supplied Data Source, or by ``document_id``); the reconciliation
-sweep — not the lock — provides the backstop, within and across processes,
-that leaves exactly one active version per identity. A delete failure
-after a successful ingest returns the distinct ``supersede_failed`` status naming both
-document ids, so the caller knows the graph temporarily holds two
-versions and can retry to reconcile.
-
-The entity-to-entity edge staleness problem is explicitly not fixed here:
-shared entities survive through per-chunk provenance, as today, and edges
-extracted only from a replaced document may still survive when both
-endpoints are shared. That gap belongs to Phase 2.
-"""
-
 import asyncio
 import logging
 from typing import Any, Optional
@@ -52,18 +23,11 @@ logger = logging.getLogger(__name__)
 
 _mcp_server: Optional[FastMCP] = None
 
-# In-process serialisation per lookup key. Keyed by a stable string so
-# replacements by external_id and by document_id for the same logical
-# document do not need to share a key to be safe: the reconciliation sweep
-# resolves any cross-process / cross-key race after the ingest.
 _replace_locks: dict[str, asyncio.Lock] = {}
-# Holders of each lock (callers that have obtained it but not yet finished),
-# so pruning only removes a lock nobody has obtained or is waiting on.
 _replace_lock_refs: dict[str, int] = {}
 
 
 def set_mcp_server(server: FastMCP) -> None:
-    """Inject the MCP server instance and register this tool on it."""
     global _mcp_server
     _mcp_server = server
     server.tool(
@@ -107,13 +71,6 @@ def _resolve_replace_defaults(
     source: Optional[str],
     tags: Optional[list[str]],
 ) -> dict[str, Any]:
-    """Effective title/source/tags/datasource, preserving omitted fields.
-
-    Pure shaping (no driver): an omitted field falls back to the previous
-    version's stored value (tags are parsed from the stored property).
-    ``schema_extension`` is deliberately not resolved here: it
-    comes only from the replacement call, never from the previous version.
-    """
     return {
         "datasource_id": datasource_id or previous.get("datasource_id"),
         "title": title if title is not None else previous.get("title"),
@@ -127,7 +84,6 @@ def _supersede_failed_response(
     previous: dict[str, Any],
     error: str,
 ) -> dict[str, Any]:
-    """Distinct status for a delete failure after a successful ingest."""
     logger.warning(
         "replace_document supersede_failed: new_document_id=%r previous_document_id=%r error=%s",
         new.get("document_id"),
@@ -156,17 +112,10 @@ _DELETE_SUMMARY_KEYS = ("chunks_deleted", "relationships_deleted", "orphaned_ent
 
 
 def _delete_summary(result: dict[str, Any]) -> dict[str, int]:
-    """Deletion counts from a ``delete_document`` result, defaulting to 0."""
     return {key: int(result.get(key) or 0) for key in _DELETE_SUMMARY_KEYS}
 
 
 async def _delete_via_cascade(document_id: str) -> tuple[dict[str, Any], Optional[str]]:
-    """Delete one document; return (summary, error). Not-found is a no-op.
-
-    Never raises: a delete that raises (instead of returning an error dict)
-    is reported as an error so callers surface ``supersede_failed`` rather
-    than losing the distinct post-ingest state.
-    """
     try:
         result = await delete_document(document_id)
     except Exception as exc:
@@ -192,20 +141,10 @@ async def _reconcile_identity(
     datasource_id: str,
     external_id: str,
 ) -> tuple[Optional[dict[str, Any]], Optional[str], dict[str, int]]:
-    """Leave exactly one active version of the identity.
-
-    Returns ``(winner, error, delete_summary)``: the winner (by version,
-    ``ingested_at``, ``document_id``), any delete error, and the aggregated
-    cascade counts for the versions it displaced. The winner's version is
-    corrected to be strictly greater than any version it displaced.
-    """
     summary = _delete_summary({})
     try:
         records = _lookup_documents_by_external_id(external_id, datasource_id)
     except Exception as exc:
-        # A lookup failure after a successful ingest must surface as a
-        # reconcile error (supersede_failed at the call sites, naming both
-        # ids), not propagate out of replace_document.
         logger.exception(
             "replace_document reconciliation lookup failed (external_id=%r, datasource_id=%r)",
             external_id,
@@ -332,9 +271,6 @@ async def replace_document(
                     schema_extension=schema_extension,
                 )
             except Exception as exc:
-                # Tools return error dicts, never raise: an unexpected
-                # failure (e.g. a malformed stored record) must not leak
-                # past the lock as an exception with no status.
                 logger.exception(
                     "replace_document failed (external_id=%r, document_id=%r)",
                     external_id,
@@ -356,7 +292,6 @@ async def _replace_document_locked(
     tags: Optional[list[str]],
     schema_extension: Optional[dict[str, Any]],
 ) -> dict[str, Any]:
-    # --- Resolve the current version -------------------------------------
     try:
         by_id: Optional[dict[str, Any]] = None
         by_external: list[dict[str, Any]] = []
@@ -368,9 +303,6 @@ async def _replace_document_locked(
                     "document_id": document_id,
                     "message": f"No document found with document_id={document_id!r}; nothing ingested.",
                 }
-            # Adoption is only for legacy documents with no external_id: a
-            # supplied external_id differing from the target's existing one
-            # would silently re-key the logical identity.
             if external_id and by_id.get("external_id") and by_id["external_id"] != external_id:
                 return {
                     "status": "error",
@@ -384,20 +316,10 @@ async def _replace_document_locked(
                 }
         lookup_datasource_id = datasource_id
         if external_id:
-            # Identity is the (datasource_id, external_id) pair. When both
-            # identifiers are supplied, scope the external lookup to the
-            # document_id target's Data Source (unless the caller supplied
-            # one): an unscoped lookup would let a same key under another
-            # Data Source block adoption or look ambiguous, even though the
-            # pair (by_id's datasource_id, external_id) is free / the
-            # document_id already disambiguates.
             lookup_datasource_id = datasource_id or (
                 by_id.get("datasource_id") if by_id is not None else None
             )
             by_external = _lookup_documents_by_external_id(external_id, lookup_datasource_id)
-            # When both identifiers are supplied, the external_id may be new
-            # (a first replacement by document_id adopting it); an empty
-            # result is only a miss when there is no by-id match either.
             if not by_external and by_id is None:
                 return {
                     "status": "not-found",
@@ -432,8 +354,8 @@ async def _replace_document_locked(
             previous = _choose_winner(by_external)
             assert previous is not None
         else:
-            previous = by_id  # type: ignore[assignment]
-            assert previous is not None
+            assert by_id is not None
+            previous = by_id
     except Exception as exc:
         logger.exception(
             "replace_document lookup failed (external_id=%r, document_id=%r)",
@@ -442,7 +364,6 @@ async def _replace_document_locked(
         )
         return {"status": "error", "error": str(exc)}
 
-    # --- Validate / resolve the effective ingest parameters --------------
     if (
         datasource_id
         and previous.get("datasource_id")
@@ -477,11 +398,7 @@ async def _replace_document_locked(
     new_external_id = external_id or previous.get("external_id")
     new_hash = _compute_content_hash(content)
 
-    # --- Identical re-submission is a no-op ------------------------------
     if previous.get("content_hash") and previous["content_hash"] == new_hash:
-        # A retry after supersede_failed must reconcile: the graph may hold
-        # the new version (hash-matching) plus the undeleted previous one,
-        # and returning unchanged here would leave the duplicate forever.
         identity_records = by_external or None
         if not identity_records and new_external_id and effective["datasource_id"]:
             try:
@@ -490,9 +407,6 @@ async def _replace_document_locked(
                     or None
                 )
             except Exception as exc:
-                # A failed duplicate check must not masquerade as a clean
-                # unchanged no-op: the graph may hold more than one version
-                # and the caller needs the distinct retryable status.
                 logger.warning(
                     "replace_document: duplicate check on unchanged path failed; "
                     "reporting supersede_failed (external_id=%r)",
@@ -533,9 +447,6 @@ async def _replace_document_locked(
             if reconciled is not None:
                 winner_hash = reconciled.get("content_hash")
                 if winner_hash and winner_hash != new_hash:
-                    # The winner carries different content than the hash that
-                    # matched the targeted version; ingest a fresh version
-                    # rather than claiming the winner is unchanged.
                     previous = reconciled
                 else:
                     return {
@@ -553,8 +464,6 @@ async def _replace_document_locked(
                             "reconciled to the single winning version."
                         ),
                     }
-            # Reconciled to nothing (should not happen with >1 record):
-            # fall through and ingest a fresh version.
         else:
             logger.info(
                 "replace_document unchanged: document_id=%r version=%r content_hash=%s",
@@ -573,7 +482,6 @@ async def _replace_document_locked(
                 "message": "Content hash matches the current version; nothing ingested.",
             }
 
-    # --- Ingest the new version first ------------------------------------
     new_version = _next_version(previous.get("version"))
     ingested = await _ingest_document(
         datasource_id=effective["datasource_id"],
@@ -596,12 +504,10 @@ async def _replace_document_locked(
             "message": "Ingest failed; the previous version was left untouched.",
         }
 
-    # --- Then delete the previous version --------------------------------
     delete_summary, delete_error = await _delete_via_cascade(str(previous["document_id"]))
     if delete_error:
         return _supersede_failed_response(ingested, previous, delete_error)
 
-    # --- Reconcile: exactly one active version of the identity -----------
     winner = ingested
     reconcile_summary = _delete_summary({})
     if new_external_id and effective["datasource_id"]:
@@ -632,10 +538,6 @@ async def _replace_document_locked(
         ),
     }
     if winner.get("document_id") != ingested.get("document_id"):
-        # Reconciliation picked a different document as winner: audit fields
-        # must describe the winner, not the version ingested in this call.
-        # Extraction fields (entities_extracted, failed_chunks, ...) still
-        # describe this call's ingest; the flag makes that explicit.
         response["document_id"] = winner.get("document_id")
         response["new_document_id"] = winner.get("document_id")
         response["reconciled_winner"] = True
@@ -649,16 +551,12 @@ async def _replace_document_locked(
             "datasource_id",
         ):
             if winner.get(key) is not None:
-                # Lookup records carry a typed Neo4j DateTime for
-                # ingested_at; normalize it so the response stays
-                # JSON-serializable (see _ingested_at_iso).
                 response[key] = (
                     _ingested_at_iso(winner[key]) if key == "ingested_at" else winner[key]
                 )
         if winner.get("tags") is not None:
             response["tags"] = _parse_tags_property(winner["tags"])
     if winner.get("version") is not None:
-        # Reconciliation may have corrected the winner's recorded version.
         response["version"] = winner.get("version")
     logger.info(
         "replace_document replaced: new_document_id=%r previous_document_id=%r "
@@ -672,8 +570,6 @@ async def _replace_document_locked(
     return response
 
 
-# Re-exported for unit tests / callers that shape duplicate flags from
-# lookups performed outside add_document.
 __all__ = [
     "replace_document",
     "set_mcp_server",

@@ -1,11 +1,3 @@
-"""Integration tests for replace_document and document identity (issue #46).
-
-Deterministic LLM/embedder stubs, real SimpleKGPipeline and real Neo4j
-via testcontainers — the same seam as the delete cascade suite. The stub's
-extraction is a class attribute the tests mutate between ingests so each
-version's entity footprint is controlled.
-"""
-
 import asyncio
 import hashlib
 from typing import Any
@@ -19,7 +11,6 @@ pytestmark = pytest.mark.integration
 
 
 def _extraction(*entities: tuple[str, str]) -> str:
-    """Extraction JSON for (id, name) Task entities with CONTAINS edges."""
     nodes = ",".join(
         '{"id": "%s", "label": "Task", "properties": {"name": "%s", "description": "d"}}' % pair
         for pair in entities
@@ -199,7 +190,6 @@ class TestReplace:
         assert result["previous_version"] == 1
         assert result["supersedes"] == first["document_id"]
         assert result["chunks_deleted"] >= 1
-        # Omitted fields carried forward.
         assert result["title"] == "Versioned"
         assert result["source"] == "old-src"
         assert result["tags"] == ["old"]
@@ -330,7 +320,7 @@ class TestReplace:
         first = await _add(
             datasource_id="project-plan", content="doc one", title="One", external_id="one"
         )
-        _StubLLM.EXTRACTION = _SHARED_ONLY  # doc two feeds Shared only
+        _StubLLM.EXTRACTION = _SHARED_ONLY
         await _add(datasource_id="project-plan", content="doc two", title="Two", external_id="two")
         _StubLLM.EXTRACTION = _OTHER_ONLY
         result = await replace_document(content="doc one v2 drops shared", external_id="one")
