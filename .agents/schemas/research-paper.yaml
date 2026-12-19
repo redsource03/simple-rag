@@ -7,7 +7,6 @@ node_types:
   - Concept
   - Method
   - Result
-  - Citation
 indexes:
   - Paper
 relationship_types:

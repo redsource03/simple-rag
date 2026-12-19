@@ -13,7 +13,6 @@ node_types:
   - System
   - Component
   - Interface
-  - Dependency
   - Service
   - Module
   # added: structure and data
