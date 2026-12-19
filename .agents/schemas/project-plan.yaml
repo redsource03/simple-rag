@@ -1,5 +1,3 @@
-# Schema: Project Plan
-# Use for: project proposals, sprint plans, roadmaps, task breakdowns
 node_types:
   - Project
   - Milestone
@@ -24,6 +22,8 @@ patterns:
   - [Task, ASSIGNED_TO, Stakeholder]
   - [Risk, THREATENS, Milestone]
   - [Constraint, CONSTRAINT_ON, Task]
+  - [Task, DEPENDS_ON, Task]
+  - [Milestone, DEPENDS_ON, Milestone]
 description: >
   Schema for project planning documents. Models projects, milestones, tasks,
   deliverables, stakeholders, and risks with their relationships.
