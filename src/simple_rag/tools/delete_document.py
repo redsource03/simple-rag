@@ -163,10 +163,10 @@ async def delete_document(document_id: str) -> dict[str, Any]:
                 "error": str,
             }
     """
+    started = time.monotonic()
     try:
         driver = _get_driver()
         neo4j_config = Neo4jConfig.from_env()
-        started = time.monotonic()
 
         with driver.session(database=neo4j_config.database) as session:
             record = session.run(
@@ -225,17 +225,24 @@ def _summarize_cascade(record: Any) -> dict[str, int]:
     """Map the cascade query's RETURN row to the response's count fields.
 
     The RETURN counts aggregate the same lists the delete clauses consume,
-    so each count equals what its delete actually removed. ``edgesPruned``
-    is read defensively: a row produced before the pruning clause existed
-    (or a hand-built test row) reports 0 rather than raising.
+    so each count equals what its delete actually removed. All counts are
+    read defensively: a row produced before a clause existed (or a
+    hand-built test row) reports 0 for the missing count rather than raising.
     """
-    try:
-        edges_pruned = int(record["edgesPruned"] or 0)
-    except (KeyError, IndexError, TypeError):
-        edges_pruned = 0
+
+    def _count(key: str) -> int:
+        # Read defensively for every count: a row produced before a clause
+        # existed (or a hand-built test row) reports 0 rather than raising,
+        # so a malformed RETURN row after a committed delete is not
+        # misreported as a failed delete.
+        try:
+            return int(record[key] or 0)
+        except (KeyError, IndexError, TypeError, ValueError):
+            return 0
+
     return {
-        "chunks_deleted": int(record["chunksDeleted"] or 0),
-        "relationships_deleted": int(record["relationshipsDeleted"] or 0),
-        "orphaned_entities_deleted": int(record["orphansDeleted"] or 0),
-        "edges_pruned": edges_pruned,
+        "chunks_deleted": _count("chunksDeleted"),
+        "relationships_deleted": _count("relationshipsDeleted"),
+        "orphaned_entities_deleted": _count("orphansDeleted"),
+        "edges_pruned": _count("edgesPruned"),
     }

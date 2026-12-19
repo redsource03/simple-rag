@@ -20,6 +20,7 @@ from fastmcp import FastMCP
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
 from simple_rag.tools.add_document import _coerce_version, _ingested_at_iso, _parse_tags_property
+from simple_rag.tools.curation import write_transaction_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +162,7 @@ async def list_documents(
                     datasource_id=datasource_id or None,
                     external_id=external_id or None,
                     limit=effective_limit,
+                    timeout=write_transaction_timeout(),
                 )
             )
         documents = [_shape_inventory_document(record.data()) for record in rows]
@@ -169,6 +171,11 @@ async def list_documents(
             scope += f" for datasource_id={datasource_id!r}"
         if external_id:
             scope += f" with external_id={external_id!r}"
+        logger.info(
+            "list_documents: listed %d document(s)%s",
+            len(documents),
+            scope,
+        )
         return {
             "status": "success",
             "documents": documents,
