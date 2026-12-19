@@ -45,7 +45,11 @@ ingest fails.
 5. **Reconcile after delete.** Exactly one active version per identity: the
    winner is chosen by `version`, then `ingested_at`, then `document_id`, and
    its recorded version is corrected to be strictly greater than any displaced
-   version. Replacements are serialised per identity in-process.
+   version. Replacements are serialised per lookup key in-process (by
+   `external_id` with the supplied Data Source, or by `document_id`); the
+   same identity targeted by different keys is not mutually exclusive, so
+   this reconciliation sweep — not the lock — is what guarantees exactly one
+   active version per identity.
 
 ## Consequences
 

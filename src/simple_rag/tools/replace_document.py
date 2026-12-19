@@ -13,9 +13,11 @@ identity except the winner (by version, then ``ingested_at``, then
 ``document_id``), whose recorded version is corrected to be strictly
 greater than any version it displaced.
 
-Replacement is serialised per identity in-process; the reconciliation
-sweep provides cross-process safety. A delete failure after a successful
-ingest returns the distinct ``supersede_failed`` status naming both
+Replacement is serialised per lookup key in-process (by ``external_id``
+with the supplied Data Source, or by ``document_id``); the reconciliation
+sweep — not the lock — provides the backstop, within and across processes,
+that leaves exactly one active version per identity. A delete failure
+after a successful ingest returns the distinct ``supersede_failed`` status naming both
 document ids, so the caller knows the graph temporarily holds two
 versions and can retry to reconcile.
 
@@ -50,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 _mcp_server: Optional[FastMCP] = None
 
-# In-process serialisation per identity. Keyed by a stable string so
+# In-process serialisation per lookup key. Keyed by a stable string so
 # replacements by external_id and by document_id for the same logical
 # document do not need to share a key to be safe: the reconciliation sweep
 # resolves any cross-process / cross-key race after the ingest.
