@@ -38,17 +38,18 @@ def test_every_declared_type_is_used_in_a_pattern() -> None:
         endpoint_types: set[str] = set()
         middle_types: set[str] = set()
         for pattern in schema["patterns"]:
-            endpoint_types.add(pattern[0])
+            endpoint_types.update((pattern[0], pattern[2]))
             middle_types.add(pattern[1])
-            endpoint_types.add(pattern[2])
 
-        for node_type in schema["node_types"]:
-            if node_type not in endpoint_types:
-                unused.append(f"schema '{schema_id}': unused node type '{node_type}'")
-        for relationship_type in schema["relationship_types"]:
-            if relationship_type not in middle_types:
-                unused.append(
-                    f"schema '{schema_id}': unused relationship type '{relationship_type}'"
-                )
+        unused.extend(
+            f"schema '{schema_id}': unused node type '{node_type}'"
+            for node_type in schema["node_types"]
+            if node_type not in endpoint_types
+        )
+        unused.extend(
+            f"schema '{schema_id}': unused relationship type '{relationship_type}'"
+            for relationship_type in schema["relationship_types"]
+            if relationship_type not in middle_types
+        )
 
-    assert not unused, "Declared types used by no pattern: " + "; ".join(sorted(unused))
+    assert not unused, f"Declared types used by no pattern: {'; '.join(sorted(unused))}"
