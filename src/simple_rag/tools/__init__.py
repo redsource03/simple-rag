@@ -5,6 +5,7 @@ server-injection pattern (``set_mcp_server``); tool name = function name.
 
 Available tools:
     - add_document: Add a document to the knowledge graph
+    - replace_document: Ingest a new version of a document, then delete the old
     - search: Semantic vector search with graph traversal
     - list_schemas: List available predefined schemas
     - upsert_entity: Create or update one canonical Entity (curation)

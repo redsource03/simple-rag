@@ -1,4 +1,3 @@
-
 import logging
 import re
 from typing import Any, Literal, Optional
@@ -57,6 +56,10 @@ def _format_chunk_result(record: Any) -> RetrieverResultItem:
             "document_title": record["document_title"],
             "datasource_id": record["datasource_id"],
             "tags": record["tags"],
+            "ingested_at": record.get("ingested_at"),
+            "version": record.get("version"),
+            "content_hash": record.get("content_hash"),
+            "supersedes": record.get("supersedes"),
             "entities": record["entities"],
             "entities_total": record.get("entities_total"),
         },
@@ -138,6 +141,10 @@ async def search(
                             "document_title": "Project plan",
                             "datasource_id": "default",
                             "tags": "planning,q3",
+                            "ingested_at": "2026-12-19T00:00:00+00:00",
+                            "version": 2,
+                            "content_hash": "abc123...",
+                            "supersedes": "doc-0",
                             "entities_total": 1,
                             "entities": [
                                 {

@@ -209,6 +209,40 @@ class TestDocumentMetadataMergeContract:
                 metadata={"tags": ["adr", "backend"]},
             )
 
+    def test_freshness_fields_merge_as_strings_then_convert(self) -> None:
+        """Issue #46: external_id/version/ingested_at/content_hash/supersedes
+        ride the string-only metadata channel and merge onto the Document;
+        typed conversion (toInteger/datetime) happens post-ingest, keyed on
+        document_id — pinned by the query shape in add_document."""
+        from neo4j_graphrag.components.lexical_graph import LexicalGraphBuilder
+        from neo4j_graphrag.components.types import DocumentInfo
+        from simple_rag.tools.add_document import _TYPED_FRESHNESS_QUERY
+
+        node = LexicalGraphBuilder().create_document_node(
+            DocumentInfo(
+                path="document.txt",
+                metadata={
+                    "title": "My Doc",
+                    "document_id": "abc-123",
+                    "external_id": "ext-1",
+                    "version": "2",
+                    "ingested_at": "2026-12-19T00:00:00+00:00",
+                    "content_hash": "deadbeef",
+                    "supersedes": "abc-0",
+                },
+            )
+        )
+        for key, value in {
+            "external_id": "ext-1",
+            "version": "2",
+            "content_hash": "deadbeef",
+            "supersedes": "abc-0",
+        }.items():
+            assert node.properties[key] == value
+        assert "toInteger(d.version)" in _TYPED_FRESHNESS_QUERY
+        assert "datetime(d.ingested_at)" in _TYPED_FRESHNESS_QUERY
+        assert "document_id: $document_id" in _TYPED_FRESHNESS_QUERY
+
     def test_document_metadata_is_plumbed_to_inline_text_extractor(self) -> None:
         """The SimpleKGPipeline template passes ``document_metadata`` to the
         extractor as ``document_info.metadata`` for inline text — the path

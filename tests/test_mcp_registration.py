@@ -30,6 +30,7 @@ class TestToolsAreRegistered:
 
         assert names == {
             "add_document",
+            "replace_document",
             "delete_document",
             "search",
             "list_schemas",
@@ -62,5 +63,5 @@ class TestToolsAreRegistered:
         first = self._server()
         second = self._server()
 
-        assert len(asyncio.run(second._list_tools())) == 9
-        assert len(asyncio.run(first._list_tools())) == 9
+        assert len(asyncio.run(second._list_tools())) == 10
+        assert len(asyncio.run(first._list_tools())) == 10

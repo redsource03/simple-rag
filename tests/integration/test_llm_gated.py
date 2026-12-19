@@ -90,3 +90,36 @@ class TestAddDocumentSearchRoundTrip:
         assert all(
             _GATED_DOCUMENT_TITLE in content for content in result_contents
         ), f"every result must reference the ingested document: {result_contents}"
+
+
+class TestReplaceDocumentRoundTrip:
+    async def test_replace_by_external_id_bumps_version_and_deletes_old(
+        self, llm_enabled: None, ensure_indexes_on_server_graph: None
+    ) -> None:
+        """Issue #46: real add → real replace by external_id. Fail-loud like
+        the add/search round trip; assertions on structured returns and
+        identity, never on extracted text wording."""
+        from simple_rag.tools.add_document import add_document
+        from simple_rag.tools.replace_document import replace_document
+
+        first = await add_document(
+            datasource_id=_GATED_SCHEMA_ID,
+            content=_GATED_DOCUMENT_CONTENT,
+            title=_GATED_DOCUMENT_TITLE,
+            source="integration-test",
+            tags=["integration", "gated"],
+            external_id="phoenix-plan",
+        )
+        assert first["status"] == "success", f"add_document failed: {first.get('error')}"
+        assert first["version"] == 1
+
+        changed = (
+            _GATED_DOCUMENT_CONTENT + " The Launch Milestone also contains the task Ship the beta."
+        )
+        result = await replace_document(content=changed, external_id="phoenix-plan")
+        assert result["status"] == "replaced", f"replace_document failed: {result.get('error')}"
+        assert result["document_id"] != first["document_id"]
+        assert result["previous_document_id"] == first["document_id"]
+        assert result["version"] == 2
+        assert result["supersedes"] == first["document_id"]
+        assert result["chunks_deleted"] >= 1
