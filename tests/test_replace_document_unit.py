@@ -444,6 +444,210 @@ class TestReplaceByDocumentIdExternalId:
         assert ingest.call_args.kwargs["version"] == 2
 
 
+class TestBothIdentifiersCrossDatasource:
+    """Identity is (datasource_id, external_id): a same key under another
+    Data Source must not block or ambiguate a lookup disambiguated by
+    document_id (latest PR review, issue #46)."""
+
+    def _fake_lookup(self, pool: dict[str, list[dict[str, Any]]]) -> Any:
+        def fake_lookup(external_id: str, datasource_id: Any = None) -> list[dict[str, Any]]:
+            if datasource_id is None:
+                return [record for records in pool.values() for record in records]
+            return list(pool.get(datasource_id, []))
+
+        return fake_lookup
+
+    async def test_both_identifiers_disambiguated_by_document_id(self) -> None:
+        from simple_rag.tools.replace_document import replace_document
+
+        other = {
+            "document_id": "other-1",
+            "version": 1,
+            "datasource_id": "default",
+            "external_id": "doc-42",
+            "title": "Other",
+            "content_hash": "otherhash",
+        }
+        ingested = {
+            "status": "success",
+            "document_id": "new-1",
+            "version": 4,
+            "external_id": "doc-42",
+            "datasource_id": "project-plan",
+            "title": "Old Title",
+        }
+        pool: dict[str, list[dict[str, Any]]] = {
+            "project-plan": [_PREVIOUS],
+            "default": [other],
+        }
+
+        async def fake_ingest(**kwargs: Any) -> dict[str, Any]:
+            pool["project-plan"] = [ingested]
+            return ingested
+
+        summary = {"chunks_deleted": 1, "relationships_deleted": 0, "orphaned_entities_deleted": 0}
+        with (
+            patch(
+                "simple_rag.tools.replace_document._lookup_document_by_id",
+                return_value=_PREVIOUS,
+            ),
+            patch(
+                "simple_rag.tools.replace_document._lookup_documents_by_external_id",
+                side_effect=self._fake_lookup(pool),
+            ) as lookup,
+            patch(
+                "simple_rag.tools.replace_document._ingest_document",
+                new=AsyncMock(side_effect=fake_ingest),
+            ) as ingest,
+            patch(
+                "simple_rag.tools.replace_document._delete_via_cascade",
+                new=AsyncMock(return_value=(summary, None)),
+            ) as delete,
+        ):
+            result = await replace_document(
+                content="changed", external_id="doc-42", document_id="old-1"
+            )
+
+        assert result["status"] == "replaced", result
+        assert result["document_id"] == "new-1"
+        assert result["previous_document_id"] == "old-1"
+        # The external lookup is scoped to the document_id target's Data Source.
+        assert lookup.call_args_list[0].args == ("doc-42", "project-plan")
+        ingest.assert_called_once()
+        delete.assert_called_once_with("old-1")
+
+    async def test_adoption_succeeds_when_key_exists_under_other_datasource(self) -> None:
+        from simple_rag.tools.replace_document import replace_document
+
+        legacy = {
+            "document_id": "legacy-1",
+            "title": "Legacy",
+            "source": None,
+            "tags": None,
+            "datasource_id": "project-plan",
+            "version": None,
+            "content_hash": None,
+        }
+        other = {
+            "document_id": "other-1",
+            "version": 1,
+            "datasource_id": "default",
+            "external_id": "adopted",
+            "title": "Other",
+            "content_hash": "otherhash",
+        }
+        ingested = {
+            "status": "success",
+            "document_id": "new-1",
+            "version": 2,
+            "external_id": "adopted",
+            "datasource_id": "project-plan",
+            "title": "Legacy",
+        }
+        pool: dict[str, list[dict[str, Any]]] = {
+            "project-plan": [],
+            "default": [other],
+        }
+
+        async def fake_ingest(**kwargs: Any) -> dict[str, Any]:
+            pool["project-plan"] = [ingested]
+            return ingested
+
+        summary = {"chunks_deleted": 1, "relationships_deleted": 0, "orphaned_entities_deleted": 0}
+        with (
+            patch(
+                "simple_rag.tools.replace_document._lookup_document_by_id",
+                return_value=legacy,
+            ),
+            patch(
+                "simple_rag.tools.replace_document._lookup_documents_by_external_id",
+                side_effect=self._fake_lookup(pool),
+            ) as lookup,
+            patch(
+                "simple_rag.tools.replace_document._ingest_document",
+                new=AsyncMock(side_effect=fake_ingest),
+            ) as ingest,
+            patch(
+                "simple_rag.tools.replace_document._delete_via_cascade",
+                new=AsyncMock(return_value=(summary, None)),
+            ) as delete,
+        ):
+            result = await replace_document(
+                content="changed", document_id="legacy-1", external_id="adopted"
+            )
+
+        assert result["status"] == "replaced", result
+        assert ingest.call_args.kwargs["external_id"] == "adopted"
+        delete.assert_called_once_with("legacy-1")
+        assert lookup.call_args_list[0].args == ("adopted", "project-plan")
+
+
+class TestReconcileLookupFailure:
+    """A driver failure inside reconciliation after a successful ingest must
+    surface as supersede_failed naming both ids, not raise (latest PR
+    review, issue #46)."""
+
+    async def test_post_delete_reconcile_lookup_failure_is_supersede_failed(self) -> None:
+        from simple_rag.tools.replace_document import replace_document
+
+        ingested = {
+            "status": "success",
+            "document_id": "new-1",
+            "version": 4,
+            "external_id": "doc-42",
+            "datasource_id": "project-plan",
+        }
+        summary = {"chunks_deleted": 1, "relationships_deleted": 0, "orphaned_entities_deleted": 0}
+        with (
+            patch(
+                "simple_rag.tools.replace_document._lookup_documents_by_external_id",
+                side_effect=[[_PREVIOUS], RuntimeError("driver down")],
+            ),
+            patch(
+                "simple_rag.tools.replace_document._ingest_document",
+                new=AsyncMock(return_value=ingested),
+            ),
+            patch(
+                "simple_rag.tools.replace_document._delete_via_cascade",
+                new=AsyncMock(return_value=(summary, None)),
+            ) as delete,
+        ):
+            result = await replace_document(content="changed", external_id="doc-42")
+
+        assert result["status"] == "supersede_failed", result
+        assert result["new_document_id"] == "new-1"
+        assert result["previous_document_id"] == "old-1"
+        assert "driver down" in result["error"]
+        delete.assert_called_once_with("old-1")
+
+    async def test_unchanged_reconcile_lookup_failure_is_supersede_failed(self) -> None:
+        from simple_rag.tools.replace_document import replace_document
+
+        winner = {
+            **_PREVIOUS,
+            "document_id": "new-1",
+            "version": 4,
+            "content_hash": _compute_content_hash("same"),
+        }
+        duplicates = [_PREVIOUS, winner]
+        with (
+            patch(
+                "simple_rag.tools.replace_document._lookup_documents_by_external_id",
+                side_effect=[duplicates, RuntimeError("driver down")],
+            ),
+            patch("simple_rag.tools.replace_document._ingest_document") as ingest,
+            patch("simple_rag.tools.replace_document._delete_via_cascade") as delete,
+        ):
+            result = await replace_document(content="same", external_id="doc-42")
+
+        assert result["status"] == "supersede_failed", result
+        assert result["new_document_id"] == "new-1"
+        assert result["previous_document_id"] == "old-1"
+        assert "driver down" in result["error"]
+        ingest.assert_not_called()
+        delete.assert_not_called()
+
+
 class TestUnchangedReconcile:
     def _duplicate_records(self) -> list[dict[str, Any]]:
         winner = {

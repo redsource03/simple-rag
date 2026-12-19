@@ -222,6 +222,46 @@ class TestReplace:
         assert _doc(graph_driver, result["document_id"])["external_id"] == "adopted"
         assert _doc(graph_driver, first["document_id"]) is None
 
+    async def test_both_identifiers_disambiguated_by_cross_datasource_reuse(
+        self, stubbed_pipeline_factory, graph_driver
+    ) -> None:
+        from simple_rag.tools.replace_document import replace_document
+
+        first = await _add(
+            datasource_id="project-plan", content="one", title="A", external_id="cross"
+        )
+        other = await _add(datasource_id="default", content="two", title="B", external_id="cross")
+        result = await replace_document(
+            content="one v2", external_id="cross", document_id=first["document_id"]
+        )
+        assert result["status"] == "replaced", result
+        assert result["previous_document_id"] == first["document_id"]
+        assert result["version"] == 2
+        assert _doc(graph_driver, first["document_id"]) is None
+        assert _doc(graph_driver, other["document_id"]) is not None
+        assert len(_docs_by_external(graph_driver, "cross")) == 2
+
+    async def test_adoption_succeeds_when_key_exists_under_other_datasource(
+        self, stubbed_pipeline_factory, graph_driver
+    ) -> None:
+        from simple_rag.tools.replace_document import replace_document
+
+        legacy = await _add(datasource_id="project-plan", content="legacy", title="Legacy")
+        other = await _add(
+            datasource_id="default", content="two", title="B", external_id="adopted-cross"
+        )
+        result = await replace_document(
+            content="legacy v2",
+            document_id=legacy["document_id"],
+            external_id="adopted-cross",
+        )
+        assert result["status"] == "replaced", result
+        props = _doc(graph_driver, result["document_id"])
+        assert props["external_id"] == "adopted-cross"
+        assert props["datasource_id"] == "project-plan"
+        assert _doc(graph_driver, legacy["document_id"]) is None
+        assert _doc(graph_driver, other["document_id"]) is not None
+
     async def test_not_found_ingests_nothing(self, stubbed_pipeline_factory, graph_driver) -> None:
         from simple_rag.tools.replace_document import replace_document
 

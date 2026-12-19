@@ -173,7 +173,18 @@ async def _reconcile_identity(
     corrected to be strictly greater than any version it displaced.
     """
     summary = _delete_summary({})
-    records = _lookup_documents_by_external_id(external_id, datasource_id)
+    try:
+        records = _lookup_documents_by_external_id(external_id, datasource_id)
+    except Exception as exc:
+        # A lookup failure after a successful ingest must surface as a
+        # reconcile error (supersede_failed at the call sites, naming both
+        # ids), not propagate out of replace_document.
+        logger.exception(
+            "replace_document reconciliation lookup failed (external_id=%r, datasource_id=%r)",
+            external_id,
+            datasource_id,
+        )
+        return None, str(exc), summary
     if len(records) <= 1:
         return (records[0] if records else None), None, summary
     winner = _choose_winner(records)
@@ -325,11 +336,22 @@ async def _replace_document_locked(
                         f"re-keyed to external_id={external_id!r}"
                     ),
                 }
+        lookup_datasource_id = datasource_id
         if external_id:
+            # Identity is the (datasource_id, external_id) pair. When both
+            # identifiers are supplied, scope the external lookup to the
+            # document_id target's Data Source (unless the caller supplied
+            # one): an unscoped lookup would let a same key under another
+            # Data Source block adoption or look ambiguous, even though the
+            # pair (by_id's datasource_id, external_id) is free / the
+            # document_id already disambiguates.
+            lookup_datasource_id = datasource_id or (
+                by_id.get("datasource_id") if by_id is not None else None
+            )
+            by_external = _lookup_documents_by_external_id(external_id, lookup_datasource_id)
             # When both identifiers are supplied, the external_id may be new
             # (a first replacement by document_id adopting it); an empty
             # result is only a miss when there is no by-id match either.
-            by_external = _lookup_documents_by_external_id(external_id, datasource_id)
             if not by_external and by_id is None:
                 return {
                     "status": "not-found",
@@ -339,6 +361,8 @@ async def _replace_document_locked(
         if (
             external_id
             and datasource_id is None
+            and lookup_datasource_id is None
+            and by_id is None
             and len({r.get("datasource_id") for r in by_external}) > 1
         ):
             return {
