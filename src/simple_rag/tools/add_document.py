@@ -127,17 +127,26 @@ def _parse_tags_property(value: Any) -> list[str]:
     return []
 
 
+def _coerce_version(value: Any) -> Optional[int]:
+    """*value* as an int, or None when it is not int-coercible."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _version_sort_key(record: dict[str, Any]) -> tuple[int, str, str]:
     """Sort key for choosing a winner among active versions of one identity.
 
     Ordered by version, then ``ingested_at``, then ``document_id`` — the
     tie-break order ``replace_document``'s reconciliation sweep uses.
     """
-    try:
-        version = int(record.get("version"))  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        version = 0
-    return (version, str(record.get("ingested_at") or ""), str(record.get("document_id") or ""))
+    version = _coerce_version(record.get("version"))
+    return (
+        version if version is not None else 0,
+        str(record.get("ingested_at") or ""),
+        str(record.get("document_id") or ""),
+    )
 
 
 def _choose_winner(records: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:
@@ -152,10 +161,8 @@ def _next_version(previous_version: Any) -> int:
     version is implicitly version 1 (its first ingest), so its replacement
     is version 2.
     """
-    try:
-        return int(previous_version) + 1  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return 2
+    parsed = _coerce_version(previous_version)
+    return parsed + 1 if parsed is not None else 2
 
 
 def _build_document_metadata(
@@ -251,7 +258,7 @@ def _build_duplicate_report(records: Iterable[dict[str, Any]]) -> Optional[dict[
     Pure shaping: None when the identity has no active version, otherwise the
     winning existing version (per ``_choose_winner``).
     """
-    winner = _choose_winner(list(records))
+    winner = _choose_winner(records)
     if winner is None:
         return None
     return {
@@ -275,39 +282,45 @@ RETURN d.version AS version
 """
 
 
-def _apply_typed_freshness(document_id: str) -> None:
-    """Convert the string-carried ``version``/``ingested_at`` to typed values.
+def _run_best_effort_document_query(
+    query: str, *, document_id: str, action: str, **params: Any
+) -> bool:
+    """Run a single-document write; a failure warns and returns False.
 
     Best-effort like the staging-label strip: the document is already
-    committed, so a conversion failure degrades to a warning instead of
-    failing the ingest.
+    committed when these run, so a failure degrades to a warning instead of
+    failing the ingest around it.
     """
     try:
         driver = _get_driver()
         with driver.session(database=Neo4jConfig.from_env().database) as session:
-            session.run(_TYPED_FRESHNESS_QUERY, document_id=document_id).single()
-    except Exception:
-        logger.warning(
-            "add_document: typed-freshness conversion failed for document_id=%s",
-            document_id,
-            exc_info=True,
-        )
-
-
-def _correct_document_version(document_id: str, version: int) -> bool:
-    """Set a Document's ``version`` to *version* (reconciliation correction)."""
-    try:
-        driver = _get_driver()
-        with driver.session(database=Neo4jConfig.from_env().database) as session:
-            session.run(_CORRECT_VERSION_QUERY, document_id=document_id, version=version).single()
+            session.run(query, document_id=document_id, **params).single()
         return True
     except Exception:
         logger.warning(
-            "add_document: version correction failed for document_id=%s",
+            "add_document: %s failed for document_id=%s",
+            action,
             document_id,
             exc_info=True,
         )
         return False
+
+
+def _apply_typed_freshness(document_id: str) -> None:
+    """Convert the string-carried ``version``/``ingested_at`` to typed values."""
+    _run_best_effort_document_query(
+        _TYPED_FRESHNESS_QUERY, document_id=document_id, action="typed-freshness conversion"
+    )
+
+
+def _correct_document_version(document_id: str, version: int) -> bool:
+    """Set a Document's ``version`` to *version* (reconciliation correction)."""
+    return _run_best_effort_document_query(
+        _CORRECT_VERSION_QUERY,
+        document_id=document_id,
+        action="version correction",
+        version=version,
+    )
 
 
 def _build_graph_delta(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:

@@ -105,7 +105,7 @@ def _supersede_failed_response(
     error: str,
 ) -> dict[str, Any]:
     """Distinct status for a delete failure after a successful ingest."""
-    response: dict[str, Any] = {
+    return {
         "status": "supersede_failed",
         "document_id": new.get("document_id"),
         "new_document_id": new.get("document_id"),
@@ -121,24 +121,23 @@ def _supersede_failed_response(
             "deleted; the graph temporarily holds two versions. Retry to reconcile."
         ),
     }
-    return response
+
+
+_DELETE_SUMMARY_KEYS = ("chunks_deleted", "relationships_deleted", "orphaned_entities_deleted")
+
+
+def _delete_summary(result: dict[str, Any]) -> dict[str, int]:
+    """Deletion counts from a ``delete_document`` result, defaulting to 0."""
+    return {key: result.get(key, 0) for key in _DELETE_SUMMARY_KEYS}
 
 
 async def _delete_via_cascade(document_id: str) -> tuple[dict[str, Any], Optional[str]]:
     """Delete one document; return (summary, error). Not-found is a no-op."""
     result = await delete_document(document_id)
     if result["status"] == "deleted":
-        return {
-            "chunks_deleted": result.get("chunks_deleted", 0),
-            "relationships_deleted": result.get("relationships_deleted", 0),
-            "orphaned_entities_deleted": result.get("orphaned_entities_deleted", 0),
-        }, None
+        return _delete_summary(result), None
     if result["status"] == "not-found":
-        return {
-            "chunks_deleted": 0,
-            "relationships_deleted": 0,
-            "orphaned_entities_deleted": 0,
-        }, None
+        return _delete_summary({}), None
     return {}, str(result.get("error") or "delete failed")
 
 
@@ -159,11 +158,12 @@ async def _reconcile_identity(
     assert winner is not None
     displaced = [r for r in records if r.get("document_id") != winner.get("document_id")]
     displaced_max = max((_version_sort_key(r)[0] for r in displaced), default=0)
+    winner_version = _version_sort_key(winner)[0]
     for record in displaced:
         _, error = await _delete_via_cascade(str(record["document_id"]))
         if error:
             return winner, error
-    if _version_sort_key(winner)[0] <= displaced_max:
+    if winner_version <= displaced_max:
         corrected = displaced_max + 1
         if _correct_document_version(str(winner["document_id"]), corrected):
             winner = {**winner, "version": corrected}
@@ -283,19 +283,17 @@ async def _replace_document_locked(
                     "document_id": document_id,
                     "message": f"No document found with document_id={document_id!r}; nothing ingested.",
                 }
-        if external_id and by_id is None:
+        if external_id:
+            # When both identifiers are supplied, the external_id may be new
+            # (a first replacement by document_id adopting it); an empty
+            # result is only a miss when there is no by-id match either.
             by_external = _lookup_documents_by_external_id(external_id, datasource_id)
-            if not by_external:
+            if not by_external and by_id is None:
                 return {
                     "status": "not-found",
                     "external_id": external_id,
                     "message": f"No document found with external_id={external_id!r}; nothing ingested.",
                 }
-        elif external_id:
-            # Both identifiers supplied: the external_id may be new (a first
-            # replacement by document_id adopting it), in which case there is
-            # nothing to resolve yet; if it does match, it must match the id.
-            by_external = _lookup_documents_by_external_id(external_id, datasource_id)
         if (
             external_id
             and datasource_id is None
@@ -432,9 +430,7 @@ async def _replace_document_locked(
         response["document_id"] = winner.get("document_id")
         response["new_document_id"] = winner.get("document_id")
         response["version"] = winner.get("version")
-    elif winner.get("version") is not None and winner.get("document_id") == ingested.get(
-        "document_id"
-    ):
+    elif winner.get("version") is not None:
         # Reconciliation may have corrected the winner's recorded version.
         response["version"] = winner.get("version")
     return response
