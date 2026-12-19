@@ -504,6 +504,35 @@ class TestFormatChunkResult:
             "entities_total": None,
         }
 
+    def test_format_chunk_result_serializes_neo4j_datetime_ingested_at(self) -> None:
+        """A typed Neo4j DateTime becomes a JSON-serializable ISO string."""
+        import datetime
+
+        from neo4j.time import DateTime
+
+        from simple_rag.tools.search import _format_chunk_result
+
+        record = {
+            "chunk_text": "Ship the Q3 release",
+            "score": 0.87,
+            "document_id": "doc-1",
+            "document_title": "Project plan",
+            "datasource_id": "project-plan",
+            "tags": ["planning"],
+            "ingested_at": DateTime.from_native(
+                datetime.datetime(2026, 12, 19, 12, 0, 0, tzinfo=datetime.timezone.utc)
+            ),
+            "version": 2,
+            "content_hash": "abc123",
+            "supersedes": "doc-0",
+            "entities": [],
+        }
+
+        item = _format_chunk_result(record)
+
+        assert item.metadata["ingested_at"] == "2026-12-19T12:00:00.000000000+00:00"
+        assert isinstance(item.model_dump_json(), str)
+
     def test_format_chunk_result_legacy_document_has_null_freshness(self) -> None:
         """Legacy documents ingested before freshness fields report nulls."""
         from simple_rag.tools.search import _format_chunk_result

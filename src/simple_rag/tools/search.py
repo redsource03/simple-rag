@@ -10,6 +10,7 @@ from neo4j_graphrag.types import RetrieverResultItem
 from simple_rag.graph.driver import _get_driver
 from simple_rag.graph.query_generator import effective_max_hops, generate_retrieval_query
 from simple_rag.llm.factory import _get_query_embedder
+from simple_rag.tools.add_document import _ingested_at_iso
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ def _format_chunk_result(record: Any) -> RetrieverResultItem:
             "document_title": record["document_title"],
             "datasource_id": record["datasource_id"],
             "tags": record["tags"],
-            "ingested_at": record.get("ingested_at"),
+            "ingested_at": _ingested_at_iso(record.get("ingested_at")),
             "version": record.get("version"),
             "content_hash": record.get("content_hash"),
             "supersedes": record.get("supersedes"),

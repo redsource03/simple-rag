@@ -111,20 +111,81 @@ def _compute_content_hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def _encode_tags_property(tags: list[str]) -> str:
+    """Encode *tags* as a single string for the string-only metadata channel.
+
+    Comma-joined when no tag contains a comma (the historical shape); a
+    JSON array when any tag does, so ``_parse_tags_property`` can recover
+    comma-containing tags losslessly instead of splitting them apart.
+    """
+    if any("," in tag for tag in tags):
+        return json.dumps(tags)
+    return ",".join(tags)
+
+
 def _parse_tags_property(value: Any) -> list[str]:
     """Shape a stored ``tags`` property back into a list of tags.
 
     The property is a single comma-joined string when present (the metadata
-    channel is string-only); absent/empty values yield an empty list. A list
-    is passed through unchanged, defensively.
+    channel is string-only), or a JSON array when any tag contained a comma
+    (see ``_encode_tags_property``); absent/empty values yield an empty
+    list. A list is passed through unchanged, defensively.
     """
     if value is None:
         return []
     if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+            except (ValueError, TypeError):
+                parsed = None
+            if isinstance(parsed, list):
+                return [str(item) for item in parsed]
         return [part.strip() for part in value.split(",") if part.strip()]
     if isinstance(value, (list, tuple)):
         return [str(item) for item in value]
     return []
+
+
+def _ingested_at_iso(value: Any) -> Any:
+    """*value* as a JSON-serializable ISO string when it is temporal.
+
+    Neo4j ``DateTime`` (and plain ``datetime``) values carry ``isoformat``
+    but are not JSON-serializable, so response boundaries normalize them;
+    strings and ``None`` (legacy documents) pass through untouched.
+    """
+    if value is not None and hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+
+def _parse_ingested_at(value: Any) -> datetime:
+    """*value* as an aware ``datetime`` for instant comparison.
+
+    Accepts ISO strings (``Z`` and 9-digit fractions included), ``datetime``
+    instances, and Neo4j temporal values (via ``to_native``). Missing or
+    unparseable values sort before every real timestamp. Naive values are
+    treated as UTC.
+    """
+    parsed: Any = None
+    if hasattr(value, "to_native"):
+        try:
+            parsed = value.to_native()
+        except Exception:
+            parsed = None
+    if parsed is None and isinstance(value, datetime):
+        parsed = value
+    if parsed is None and isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+    if not isinstance(parsed, datetime):
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def _coerce_version(value: Any) -> Optional[int]:
@@ -135,16 +196,20 @@ def _coerce_version(value: Any) -> Optional[int]:
         return None
 
 
-def _version_sort_key(record: dict[str, Any]) -> tuple[int, str, str]:
+def _version_sort_key(record: dict[str, Any]) -> tuple[int, datetime, str]:
     """Sort key for choosing a winner among active versions of one identity.
 
-    Ordered by version, then ``ingested_at``, then ``document_id`` — the
-    tie-break order ``replace_document``'s reconciliation sweep uses.
+    Ordered by version, then ``ingested_at`` as an instant, then
+    ``document_id`` — the tie-break order ``replace_document``'s
+    reconciliation sweep uses. Timestamps are parsed rather than compared
+    as strings: ``DateTime`` stringifies with 9 fractional digits while
+    pre-conversion records carry 6, and ``datetime`` stringifies with a
+    space separator, so lexicographic ordering is not instant ordering.
     """
     version = _coerce_version(record.get("version"))
     return (
         version if version is not None else 0,
-        str(record.get("ingested_at") or ""),
+        _parse_ingested_at(record.get("ingested_at")),
         str(record.get("document_id") or ""),
     )
 
@@ -196,7 +261,7 @@ def _build_document_metadata(
     if source:
         metadata["source"] = source
     if tags:
-        metadata["tags"] = ",".join(tags)
+        metadata["tags"] = _encode_tags_property(tags)
     if external_id:
         metadata["external_id"] = external_id
     if supersedes:
@@ -837,9 +902,11 @@ async def add_document(
             persisted on the Document.
         tags: Optional free-form tags for categorizing the document. When a
             non-empty list is provided, the tags are persisted on the
-            Document node as a single comma-joined string property (via
-            document metadata — the library's metadata channel carries only
-            string values), so future read tools can match documents by tag.
+            Document node as a single string property (via document
+            metadata — the library's metadata channel carries only string
+            values), so future read tools can match documents by tag.
+            Comma-joined normally; JSON-encoded when a tag contains a comma,
+            so such tags round-trip losslessly on replacement.
             Omitted or empty lists leave no tags property on the node
             (documents ingested before this change simply lack it — no
             backfill).

@@ -37,6 +37,7 @@ from simple_rag.tools.add_document import (
     _compute_content_hash,
     _correct_document_version,
     _ingest_document,
+    _ingested_at_iso,
     _lookup_document_by_id,
     _lookup_documents_by_external_id,
     _next_version,
@@ -107,8 +108,8 @@ def _resolve_replace_defaults(
     """Effective title/source/tags/datasource, preserving omitted fields.
 
     Pure shaping (no driver): an omitted field falls back to the previous
-    version's stored value (tags are parsed from the comma-joined
-    property). ``schema_extension`` is deliberately not resolved here: it
+    version's stored value (tags are parsed from the stored property).
+    ``schema_extension`` is deliberately not resolved here: it
     comes only from the replacement call, never from the previous version.
     """
     return {
@@ -438,13 +439,32 @@ async def _replace_document_locked(
                     _lookup_documents_by_external_id(new_external_id, effective["datasource_id"])
                     or None
                 )
-            except Exception:
+            except Exception as exc:
+                # A failed duplicate check must not masquerade as a clean
+                # unchanged no-op: the graph may hold more than one version
+                # and the caller needs the distinct retryable status.
                 logger.warning(
                     "replace_document: duplicate check on unchanged path failed; "
-                    "returning unchanged without reconciling (external_id=%r)",
+                    "reporting supersede_failed (external_id=%r)",
                     new_external_id,
                     exc_info=True,
                 )
+                return {
+                    "status": "supersede_failed",
+                    "document_id": previous.get("document_id"),
+                    "new_document_id": previous.get("document_id"),
+                    "previous_document_id": previous.get("document_id"),
+                    "version": previous.get("version"),
+                    "external_id": new_external_id,
+                    "datasource_id": effective["datasource_id"],
+                    "content_hash": new_hash,
+                    "error": str(exc),
+                    "message": (
+                        "Duplicate check failed while confirming the current "
+                        "version; the graph may hold more than one version. "
+                        "Retry to reconcile."
+                    ),
+                }
         if identity_records and len(identity_records) > 1:
             reconciled, reconcile_error, _ = await _reconcile_identity(
                 effective["datasource_id"], new_external_id
@@ -573,7 +593,12 @@ async def _replace_document_locked(
             "datasource_id",
         ):
             if winner.get(key) is not None:
-                response[key] = winner[key]
+                # Lookup records carry a typed Neo4j DateTime for
+                # ingested_at; normalize it so the response stays
+                # JSON-serializable (see _ingested_at_iso).
+                response[key] = (
+                    _ingested_at_iso(winner[key]) if key == "ingested_at" else winner[key]
+                )
         if winner.get("tags") is not None:
             response["tags"] = _parse_tags_property(winner["tags"])
     if winner.get("version") is not None:

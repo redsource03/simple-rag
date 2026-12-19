@@ -20,6 +20,7 @@ from simple_rag.tools.add_document import (
     _compute_content_hash,
     _next_version,
     _parse_tags_property,
+    _version_sort_key,
 )
 from simple_rag.tools.replace_document import _resolve_replace_defaults
 
@@ -66,6 +67,9 @@ class TestParseTagsProperty:
     def test_list_passthrough(self) -> None:
         assert _parse_tags_property(["x", "y"]) == ["x", "y"]
 
+    def test_json_encoded_tags_round_trip_commas(self) -> None:
+        assert _parse_tags_property('["a,b", "c"]') == ["a,b", "c"]
+
 
 class TestBuildDocumentMetadata:
     def test_freshness_fields_are_string_valued(self) -> None:
@@ -87,6 +91,21 @@ class TestBuildDocumentMetadata:
         assert metadata["source"] == "src"
         assert metadata["external_id"] == "ext-1"
         assert metadata["supersedes"] == "d0"
+
+    def test_comma_containing_tag_is_stored_losslessly(self) -> None:
+        metadata = _build_document_metadata(
+            title="T",
+            document_id="d1",
+            datasource_id="default",
+            source=None,
+            tags=["a,b", "c"],
+            external_id=None,
+            version=1,
+            ingested_at="2026-12-19T00:00:00+00:00",
+            content_hash="h",
+            supersedes=None,
+        )
+        assert _parse_tags_property(metadata["tags"]) == ["a,b", "c"]
 
     def test_optional_fields_omitted_when_absent(self) -> None:
         metadata = _build_document_metadata(
@@ -129,6 +148,42 @@ class TestChooseWinner:
 
     def test_empty_is_none(self) -> None:
         assert _choose_winner([]) is None
+
+    def test_ingested_at_compares_instants_across_formats(self) -> None:
+        import datetime
+
+        records = [
+            {
+                "document_id": "a",
+                "version": 1,
+                "ingested_at": "2026-01-01T00:00:00+00:00",
+            },
+            {
+                "document_id": "b",
+                "version": 1,
+                "ingested_at": datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc),
+            },
+        ]
+        assert _choose_winner(records)["document_id"] == "b"
+        # A Neo4j DateTime with 9 fractional digits vs a 6-digit ISO string
+        # at the same instant fall through to the document_id tie-break.
+        from neo4j.time import DateTime
+
+        tied = [
+            {
+                "document_id": "a",
+                "version": 1,
+                "ingested_at": DateTime.from_native(
+                    datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+                ),
+            },
+            {
+                "document_id": "b",
+                "version": 1,
+                "ingested_at": "2026-01-01T00:00:00.000000+00:00",
+            },
+        ]
+        assert _choose_winner(tied)["document_id"] == "b"
 
 
 class TestDuplicateReport:
@@ -721,6 +776,30 @@ class TestUnchangedReconcile:
         ingest.assert_not_called()
         delete.assert_not_called()
 
+    async def test_unchanged_duplicate_check_lookup_failure_is_supersede_failed(
+        self,
+    ) -> None:
+        from simple_rag.tools.replace_document import replace_document
+
+        previous = {**_PREVIOUS, "content_hash": _compute_content_hash("same")}
+        with (
+            patch(
+                "simple_rag.tools.replace_document._lookup_document_by_id",
+                return_value=previous,
+            ),
+            patch(
+                "simple_rag.tools.replace_document._lookup_documents_by_external_id",
+                side_effect=RuntimeError("driver down"),
+            ),
+            patch("simple_rag.tools.replace_document._ingest_document") as ingest,
+        ):
+            result = await replace_document(content="same", document_id="old-1")
+
+        assert result["status"] == "supersede_failed", result
+        assert result["document_id"] == "old-1"
+        assert "driver down" in result["error"]
+        ingest.assert_not_called()
+
 
 class TestWinnerDifferentReconcile:
     async def test_winner_overrides_audit_fields_and_merges_delete_counts(self) -> None:
@@ -797,6 +876,58 @@ class TestWinnerDifferentReconcile:
         assert result["chunks_deleted"] == 11
         assert result["relationships_deleted"] == 22
         assert result["orphaned_entities_deleted"] == 4
+
+    async def test_winner_datetime_ingested_at_serializes_to_iso_string(self) -> None:
+        import datetime
+
+        from neo4j.time import DateTime
+
+        from simple_rag.tools.replace_document import replace_document
+
+        ingested = {
+            "status": "success",
+            "document_id": "new-1",
+            "version": 4,
+            "external_id": "doc-42",
+            "datasource_id": "project-plan",
+            "title": "Loser Title",
+            "source": "loser-src",
+            "tags": ["loser"],
+            "content_hash": "loser-hash",
+            "ingested_at": "2026-01-01T00:00:00+00:00",
+            "supersedes": "old-1",
+        }
+        winner = {
+            **ingested,
+            "document_id": "winner-1",
+            "version": 5,
+            "title": "Winner Title",
+            "content_hash": "winner-hash",
+            "ingested_at": DateTime.from_native(
+                datetime.datetime(2026, 2, 1, tzinfo=datetime.timezone.utc)
+            ),
+        }
+        summary = {"chunks_deleted": 1, "relationships_deleted": 0, "orphaned_entities_deleted": 0}
+        with (
+            patch(
+                "simple_rag.tools.replace_document._lookup_documents_by_external_id",
+                side_effect=[[_PREVIOUS], [winner, ingested]],
+            ),
+            patch(
+                "simple_rag.tools.replace_document._ingest_document",
+                new=AsyncMock(return_value=ingested),
+            ),
+            patch(
+                "simple_rag.tools.replace_document._delete_via_cascade",
+                new=AsyncMock(return_value=(summary, None)),
+            ),
+        ):
+            result = await replace_document(content="changed", external_id="doc-42")
+
+        assert result["status"] == "replaced"
+        assert result["document_id"] == "winner-1"
+        assert result["ingested_at"] == "2026-02-01T00:00:00.000000000+00:00"
+        assert isinstance(result["ingested_at"], str)
 
 
 class TestLockRegistryPruning:
