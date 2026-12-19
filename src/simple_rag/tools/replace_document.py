@@ -128,6 +128,12 @@ def _supersede_failed_response(
     error: str,
 ) -> dict[str, Any]:
     """Distinct status for a delete failure after a successful ingest."""
+    logger.warning(
+        "replace_document supersede_failed: new_document_id=%r previous_document_id=%r error=%s",
+        new.get("document_id"),
+        previous.get("document_id"),
+        error,
+    )
     return {
         "status": "supersede_failed",
         "document_id": new.get("document_id"),
@@ -151,16 +157,34 @@ _DELETE_SUMMARY_KEYS = ("chunks_deleted", "relationships_deleted", "orphaned_ent
 
 def _delete_summary(result: dict[str, Any]) -> dict[str, int]:
     """Deletion counts from a ``delete_document`` result, defaulting to 0."""
-    return {key: result.get(key, 0) for key in _DELETE_SUMMARY_KEYS}
+    return {key: int(result.get(key) or 0) for key in _DELETE_SUMMARY_KEYS}
 
 
 async def _delete_via_cascade(document_id: str) -> tuple[dict[str, Any], Optional[str]]:
-    """Delete one document; return (summary, error). Not-found is a no-op."""
-    result = await delete_document(document_id)
-    if result["status"] == "deleted":
+    """Delete one document; return (summary, error). Not-found is a no-op.
+
+    Never raises: a delete that raises (instead of returning an error dict)
+    is reported as an error so callers surface ``supersede_failed`` rather
+    than losing the distinct post-ingest state.
+    """
+    try:
+        result = await delete_document(document_id)
+    except Exception as exc:
+        logger.warning(
+            "replace_document: delete_document raised for document_id=%r",
+            document_id,
+            exc_info=True,
+        )
+        return {}, str(exc)
+    if result.get("status") == "deleted":
         return _delete_summary(result), None
-    if result["status"] == "not-found":
+    if result.get("status") == "not-found":
         return _delete_summary({}), None
+    logger.warning(
+        "replace_document: delete_document failed for document_id=%r: %s",
+        document_id,
+        result.get("error") or "delete failed",
+    )
     return {}, str(result.get("error") or "delete failed")
 
 
@@ -196,11 +220,19 @@ async def _reconcile_identity(
     displaced_max = max((_version_sort_key(r)[0] for r in displaced), default=0)
     winner_version = _version_sort_key(winner)[0]
     for record in displaced:
+        if not record.get("document_id"):
+            return winner, "displaced record has no document_id", summary
         partial, error = await _delete_via_cascade(str(record["document_id"]))
         for key in _DELETE_SUMMARY_KEYS:
             summary[key] += partial.get(key, 0)
         if error:
             return winner, error, summary
+        logger.info(
+            "replace_document reconciliation: deleted displaced version "
+            "document_id=%r (winner document_id=%r)",
+            record["document_id"],
+            winner.get("document_id"),
+        )
     if winner_version <= displaced_max:
         corrected = displaced_max + 1
         if _correct_document_version(str(winner["document_id"]), corrected):
@@ -288,16 +320,27 @@ async def replace_document(
     lock = _lock_for(lock_key)
     try:
         async with lock:
-            return await _replace_document_locked(
-                content=content,
-                external_id=external_id,
-                document_id=document_id,
-                datasource_id=datasource_id,
-                title=title,
-                source=source,
-                tags=tags,
-                schema_extension=schema_extension,
-            )
+            try:
+                return await _replace_document_locked(
+                    content=content,
+                    external_id=external_id,
+                    document_id=document_id,
+                    datasource_id=datasource_id,
+                    title=title,
+                    source=source,
+                    tags=tags,
+                    schema_extension=schema_extension,
+                )
+            except Exception as exc:
+                # Tools return error dicts, never raise: an unexpected
+                # failure (e.g. a malformed stored record) must not leak
+                # past the lock as an exception with no status.
+                logger.exception(
+                    "replace_document failed (external_id=%r, document_id=%r)",
+                    external_id,
+                    document_id,
+                )
+                return {"status": "error", "error": str(exc)}
     finally:
         _release_lock(lock_key, lock)
 
@@ -425,6 +468,11 @@ async def _replace_document_locked(
             "status": "error",
             "error": "previous version carries no datasource_id/title to default from; supply them explicitly",
         }
+    if not previous.get("document_id"):
+        return {
+            "status": "error",
+            "error": "previous version carries no document_id to supersede",
+        }
 
     new_external_id = external_id or previous.get("external_id")
     new_hash = _compute_content_hash(content)
@@ -508,6 +556,12 @@ async def _replace_document_locked(
             # Reconciled to nothing (should not happen with >1 record):
             # fall through and ingest a fresh version.
         else:
+            logger.info(
+                "replace_document unchanged: document_id=%r version=%r content_hash=%s",
+                previous.get("document_id"),
+                previous.get("version"),
+                new_hash,
+            )
             return {
                 "status": "unchanged",
                 "document_id": previous.get("document_id"),
@@ -606,6 +660,15 @@ async def _replace_document_locked(
     if winner.get("version") is not None:
         # Reconciliation may have corrected the winner's recorded version.
         response["version"] = winner.get("version")
+    logger.info(
+        "replace_document replaced: new_document_id=%r previous_document_id=%r "
+        "version=%r external_id=%r deleted=%s",
+        ingested.get("document_id"),
+        previous.get("document_id"),
+        response.get("version"),
+        new_external_id,
+        merged_summary,
+    )
     return response
 
 

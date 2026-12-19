@@ -189,11 +189,30 @@ def _parse_ingested_at(value: Any) -> datetime:
 
 
 def _coerce_version(value: Any) -> Optional[int]:
-    """*value* as an int, or None when it is not int-coercible."""
-    try:
-        return int(value)
-    except (TypeError, ValueError):
+    """*value* as an int, or None when it is not int-coercible.
+
+    Rejects booleans and non-integral numbers (``2.9``, ``"2.5"``) instead
+    of silently truncating them: a truncated version would let a
+    replacement reuse a version number already in the graph.
+    """
+    if isinstance(value, bool):
         return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return int(text)
+        except ValueError:
+            pass
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+        return int(number) if number.is_integer() else None
+    return None
 
 
 def _version_sort_key(record: dict[str, Any]) -> tuple[int, datetime, str]:
@@ -304,7 +323,10 @@ def _lookup_documents_by_external_id(
         return [
             record.data()
             for record in session.run(
-                _LOOKUP_BY_EXTERNAL_QUERY, external_id=external_id, datasource_id=datasource_id
+                _LOOKUP_BY_EXTERNAL_QUERY,
+                external_id=external_id,
+                datasource_id=datasource_id,
+                timeout=write_transaction_timeout(),
             )
         ]
 
@@ -313,7 +335,9 @@ def _lookup_document_by_id(document_id: str) -> Optional[dict[str, Any]]:
     """The Document record for *document_id*, or None when there is none."""
     driver = _get_driver()
     with driver.session(database=Neo4jConfig.from_env().database) as session:
-        record = session.run(_LOOKUP_BY_ID_QUERY, document_id=document_id).single()
+        record = session.run(
+            _LOOKUP_BY_ID_QUERY, document_id=document_id, timeout=write_transaction_timeout()
+        ).single()
     return record.data() if record is not None else None
 
 
@@ -359,7 +383,9 @@ def _run_best_effort_document_query(
     try:
         driver = _get_driver()
         with driver.session(database=Neo4jConfig.from_env().database) as session:
-            session.run(query, document_id=document_id, **params).single()
+            session.run(
+                query, document_id=document_id, timeout=write_transaction_timeout(), **params
+            ).single()
         return True
     except Exception:
         logger.warning(
