@@ -934,6 +934,49 @@ class TestLockRegistryPruning:
         assert module._replace_lock_refs == {}
 
 
+class TestNoneWinnerGuards:
+    async def test_reconcile_identity_reports_error_when_no_winner(self) -> None:
+        from simple_rag.tools.replace_document import _reconcile_identity
+
+        records = [
+            {"document_id": "a", "version": 1, "datasource_id": "default"},
+            {"document_id": "b", "version": 2, "datasource_id": "default"},
+        ]
+        with (
+            patch(
+                "simple_rag.tools.replace_document._lookup_documents_by_external_id",
+                return_value=records,
+            ),
+            patch("simple_rag.tools.replace_document._choose_winner", return_value=None),
+        ):
+            winner, error, summary = await _reconcile_identity("default", "doc-42")
+
+        assert winner is None
+        assert error
+        assert summary == {
+            "chunks_deleted": 0,
+            "relationships_deleted": 0,
+            "orphaned_entities_deleted": 0,
+            "edges_pruned": 0,
+        }
+
+    async def test_external_id_lookup_with_no_winner_is_error(self) -> None:
+        from simple_rag.tools.replace_document import replace_document
+
+        with (
+            patch(
+                "simple_rag.tools.replace_document._lookup_documents_by_external_id",
+                return_value=[_PREVIOUS],
+            ),
+            patch("simple_rag.tools.replace_document._choose_winner", return_value=None),
+            patch("simple_rag.tools.replace_document._ingest_document") as ingest,
+        ):
+            result = await replace_document(content="changed", external_id="doc-42")
+
+        assert result["status"] == "error"
+        ingest.assert_not_called()
+
+
 class TestReplaceAnnotations:
     def test_tool_declares_destructive_and_idempotent(self) -> None:
         from fastmcp import FastMCP

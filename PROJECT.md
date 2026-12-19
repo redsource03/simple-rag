@@ -79,7 +79,7 @@ As of December 2026 (version 0.1.0):
 
 - **Tests outnumber source** — a deliberate contract-test-heavy style across three tiers: unit (no infrastructure), integration (ephemeral Neo4j via testcontainers, mandatory — fails loudly without Docker), and LLM-gated (real Ollama calls, opt-in via SIMPLE_RAG_TEST_LLM=1, fail loudly when enabled but unreachable).
 - **Contract tests** pin the graph write shape, the document-metadata merge behavior, the delete cascade vocabulary, and the library's extraction-store access seam against neo4j-graphrag, so upstream changes break tests instead of production.
-- **Ten MCP tools** — the five lifecycle tools (add_document, replace_document, search, delete_document, list_schemas) plus five post-ingest curation tools (upsert_entity, upsert_relationship, merge_entity, delete_entity, delete_relationship) for curating the Knowledge Graph after ingestion.
+- **Eleven MCP tools** — the six lifecycle tools (add_document, replace_document, search, delete_document, list_schemas, list_documents) plus five post-ingest curation tools (upsert_entity, upsert_relationship, merge_entity, delete_entity, delete_relationship) for curating the Knowledge Graph after ingestion.
 - Toolchain: black (line length 100), pytest with asyncio; single entry point `poetry run pytest`.
 - Issue tracker: GitHub issues on redsource03/simple-rag; specs and workflow documented in docs/agents/.
 
