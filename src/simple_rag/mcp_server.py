@@ -15,6 +15,7 @@ from simple_rag.tools import (
     delete_document,
     delete_entity,
     delete_relationship,
+    list_documents,
     list_schemas,
     merge_entity,
     replace_document,
@@ -43,7 +44,7 @@ def create_mcp_server(config: AppConfig) -> FastMCP:
         instructions=(
             "This MCP server provides GraphRAG capabilities using Neo4j and "
             "SimpleKGPipeline. Available tools: add_document, replace_document, "
-            "delete_document, search, list_schemas, upsert_entity, "
+            "delete_document, search, list_schemas, list_documents, upsert_entity, "
             "upsert_relationship, merge_entity, delete_entity, delete_relationship."
         ),
     )
@@ -54,6 +55,7 @@ def create_mcp_server(config: AppConfig) -> FastMCP:
     delete_document.set_mcp_server(server)
     search.set_mcp_server(server)
     list_schemas.set_mcp_server(server)
+    list_documents.set_mcp_server(server)
     upsert_entity.set_mcp_server(server)
     upsert_relationship.set_mcp_server(server)
     merge_entity.set_mcp_server(server)

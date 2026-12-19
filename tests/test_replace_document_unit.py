@@ -386,7 +386,12 @@ class TestReplaceValidation:
             "datasource_id": "project-plan",
             "title": "Old Title",
         }
-        summary = {"chunks_deleted": 1, "relationships_deleted": 2, "orphaned_entities_deleted": 1}
+        summary = {
+            "chunks_deleted": 1,
+            "relationships_deleted": 2,
+            "orphaned_entities_deleted": 1,
+            "edges_pruned": 0,
+        }
         with (
             patch(
                 "simple_rag.tools.replace_document._lookup_documents_by_external_id",
@@ -854,6 +859,7 @@ class TestWinnerDifferentReconcile:
             "chunks_deleted": 11,
             "relationships_deleted": 22,
             "orphaned_entities_deleted": 4,
+            "edges_pruned": 0,
         }
         assert result["chunks_deleted"] == 11
         assert result["relationships_deleted"] == 22

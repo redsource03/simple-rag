@@ -5,7 +5,11 @@ single transaction: the Document node, its chunks (FROM_DOCUMENT), the
 chunk-to-entity relationships (FROM_CHUNK), and any entity nodes left with
 no remaining chunk-provenance after those relationships are gone. Entities
 that survive because other documents also feed them (entity resolution
-merges by name across documents) are kept untouched.
+merges by name across documents) are kept untouched. Entity-to-entity
+edges carrying ``source_document_ids`` provenance also have this document's
+id removed: an edge is deleted only when its provenance list becomes empty;
+edges still supported by another document, and edges with no provenance
+property at all (pre-provenance edges and explicit curation), are kept.
 
 Deleting an unknown or already-deleted id is a clean ``not-found`` response,
 so a repeated delete is a safe no-op (the tool declares the MCP destructive
@@ -21,6 +25,7 @@ from fastmcp import FastMCP
 
 from simple_rag.config import Neo4jConfig
 from simple_rag.graph.driver import _get_driver
+from simple_rag.graph.scaffold import ENTITY_MARKER_LABEL, SCAFFOLD_CYPHER_LIST
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +82,7 @@ def set_mcp_server(server: FastMCP) -> None:
     )(delete_document)
 
 
-_CASCADE_QUERY = """
+_CASCADE_QUERY = f"""
 MATCH (doc:Document)
 WHERE doc.document_id = $document_id
 WITH doc
@@ -90,13 +95,25 @@ WITH doc, chunks,
      [e IN candidates WHERE e IS NOT NULL AND
       all(src IN [(e)-[:FROM_CHUNK]->(x) | x] WHERE src IN chunks)] AS orphanEntities,
      [r IN provenanceRels WHERE r IS NOT NULL] AS provenance
+OPTIONAL MATCH (a:{ENTITY_MARKER_LABEL})-[edge]->(b:{ENTITY_MARKER_LABEL})
+WHERE $document_id IN coalesce(edge.source_document_ids, [])
+  AND NOT type(edge) IN [{SCAFFOLD_CYPHER_LIST}]
+WITH doc, chunks, orphanEntities, provenance, collect(edge) AS stampedEdges
+WITH doc, chunks, orphanEntities, provenance, stampedEdges,
+     [edge IN stampedEdges WHERE edge IS NOT NULL AND
+      size([x IN edge.source_document_ids WHERE x <> $document_id]) = 0] AS prunedEdges,
+     [edge IN stampedEdges WHERE edge IS NOT NULL AND
+      size([x IN edge.source_document_ids WHERE x <> $document_id]) > 0] AS keptEdges
 FOREACH (rel IN provenance | DELETE rel)
+FOREACH (edge IN keptEdges | SET edge.source_document_ids = [x IN edge.source_document_ids WHERE x <> $document_id])
+FOREACH (edge IN prunedEdges | DELETE edge)
 FOREACH (orphan IN orphanEntities | DETACH DELETE orphan)
 FOREACH (doomedChunk IN chunks | DETACH DELETE doomedChunk)
 DETACH DELETE doc
 RETURN size(chunks) AS chunksDeleted,
        size(provenance) AS relationshipsDeleted,
-       size(orphanEntities) AS orphansDeleted
+       size(orphanEntities) AS orphansDeleted,
+       size(prunedEdges) AS edgesPruned
 """
 
 
@@ -125,8 +142,14 @@ async def delete_document(document_id: str) -> dict[str, Any]:
                 "chunks_deleted": int,
                 "relationships_deleted": int,
                 "orphaned_entities_deleted": int,
+                "edges_pruned": int,
                 "message": str,
             }
+            ``relationships_deleted`` counts the FROM_CHUNK provenance
+            relationships; ``edges_pruned`` counts entity-to-entity edges
+            whose ``source_document_ids`` became empty after this document
+            was removed from them (kept edges and unprovenanced edges are
+            not counted).
         When no document matches the id:
             {
                 "status": "not-found",
@@ -166,11 +189,12 @@ async def delete_document(document_id: str) -> dict[str, Any]:
         summary = _summarize_cascade(record)
         logger.info(
             "delete_document deleted document_id=%r (%d chunks, %d relationships, "
-            "%d orphaned entities) in %.3fs",
+            "%d orphaned entities, %d edges pruned) in %.3fs",
             document_id,
             summary["chunks_deleted"],
             summary["relationships_deleted"],
             summary["orphaned_entities_deleted"],
+            summary["edges_pruned"],
             time.monotonic() - started,
         )
         return {
@@ -201,10 +225,17 @@ def _summarize_cascade(record: Any) -> dict[str, int]:
     """Map the cascade query's RETURN row to the response's count fields.
 
     The RETURN counts aggregate the same lists the delete clauses consume,
-    so each count equals what its delete actually removed.
+    so each count equals what its delete actually removed. ``edgesPruned``
+    is read defensively: a row produced before the pruning clause existed
+    (or a hand-built test row) reports 0 rather than raising.
     """
+    try:
+        edges_pruned = int(record["edgesPruned"] or 0)
+    except (KeyError, IndexError, TypeError):
+        edges_pruned = 0
     return {
         "chunks_deleted": int(record["chunksDeleted"] or 0),
         "relationships_deleted": int(record["relationshipsDeleted"] or 0),
         "orphaned_entities_deleted": int(record["orphansDeleted"] or 0),
+        "edges_pruned": edges_pruned,
     }

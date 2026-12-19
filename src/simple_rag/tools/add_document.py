@@ -94,6 +94,23 @@ RETURN DISTINCT elementId(entity) AS entity_element_id,
        {node_type_label_cypher('other')} AS to_node_type
 """
 
+_PROVENANCE_STAMP_QUERY = f"""
+MATCH (d:Document {{document_id: $document_id}})<-[:FROM_DOCUMENT]-(c:Chunk)<-[:{FROM_CHUNK_RELATIONSHIP_TYPE}]-(e:{ENTITY_MARKER_LABEL})
+WITH collect(DISTINCT e) AS entities
+UNWIND entities AS entity
+WITH entities, entity
+MATCH (entity)-[r]->(other)
+WHERE other IN entities
+  AND other <> entity
+  AND NOT type(r) IN [{SCAFFOLD_CYPHER_LIST}]
+SET r.source_document_ids = CASE
+    WHEN r.source_document_ids IS NULL THEN [$document_id]
+    WHEN $document_id IN r.source_document_ids THEN r.source_document_ids
+    ELSE r.source_document_ids + [$document_id]
+    END
+RETURN count(r) AS stamped
+"""
+
 _STRIP_BUILDER_CHUNK_SIZE = 5000
 
 _PRUNER_COMPONENT = "pruner"
@@ -490,6 +507,40 @@ def _fetch_graph_delta(document_id: str) -> dict[str, list[dict[str, Any]]]:
     return _build_graph_delta(rows)
 
 
+def _stamp_edge_provenance(document_id: str) -> bool:
+    """Stamp ``source_document_ids`` on the new document's entity-to-entity edges.
+
+    Uses the same entity set the graph delta reports (entities attached via
+    FROM_CHUNK to the new document's chunks), so the stamped edge set and
+    the reported delta cannot disagree about which entities the document
+    produced. The new ``document_id`` is appended when absent and never
+    duplicated or overwriting existing provenance; scaffold relationships
+    are never stamped. Best-effort like the other post-ingest reports: the
+    ingest is already committed, so a failure logs a warning and returns
+    ``False`` (the caller flags it visibly in the response) instead of
+    failing the ingest or retrying into a duplicate.
+    """
+    try:
+        driver = _get_driver()
+        with driver.session(database=Neo4jConfig.from_env().database) as session:
+            list(
+                session.run(
+                    _PROVENANCE_STAMP_QUERY,
+                    document_id=document_id,
+                    timeout=write_transaction_timeout(),
+                )
+            )
+        return True
+    except Exception:
+        logger.warning(
+            "add_document: provenance stamping failed; edge provenance may "
+            "be incomplete for this version (document_id=%s)",
+            document_id,
+            exc_info=True,
+        )
+        return False
+
+
 def _build_failed_chunks(rows: Iterable[Any]) -> list[dict[str, Any]]:
     """Shape detection-query rows into the response's ``failed_chunks`` list.
 
@@ -779,6 +830,8 @@ async def _ingest_document(
 
         graph_delta = _fetch_graph_delta(document_id)
 
+        provenance_stamped = _stamp_edge_provenance(document_id)
+
         if failed_chunks:
             logger.warning(
                 "add_document: %d of %d chunks produced no entities "
@@ -808,6 +861,7 @@ async def _ingest_document(
             "ingested_at": ingested_at,
             "supersedes": supersedes,
             "duplicate": duplicate,
+            "provenance_stamped": provenance_stamped,
             "message": "Extracted entities and relationships",
         }
         if applied_extension is not None:
@@ -908,8 +962,10 @@ async def add_document(
         ``external_id``, ``version``, ``content_hash``, ``ingested_at``,
         ``supersedes`` (None for a first ingest), ``duplicate`` (None, or a
         dict naming the existing version when ``external_id`` was already
-        active), ``message``, and ``schema_extension`` only when one was
-        applied. On failure:
+        active), ``provenance_stamped`` (False when post-ingest edge
+        provenance stamping failed — the ingest itself still succeeded, but
+        deletion may prune incompletely for this version), ``message``, and
+        ``schema_extension`` only when one was applied. On failure:
             {
                 "status": "error",
                 "title": str,

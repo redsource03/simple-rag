@@ -108,7 +108,12 @@ def _supersede_failed_response(
     }
 
 
-_DELETE_SUMMARY_KEYS = ("chunks_deleted", "relationships_deleted", "orphaned_entities_deleted")
+_DELETE_SUMMARY_KEYS = (
+    "chunks_deleted",
+    "relationships_deleted",
+    "orphaned_entities_deleted",
+    "edges_pruned",
+)
 
 
 def _delete_summary(result: dict[str, Any]) -> dict[str, int]:
@@ -228,7 +233,7 @@ async def replace_document(
                 "chunks_total": int, "failed_chunks": [...],
                 "entities": [...], "relationships": [...], "pruned": {...},
                 "chunks_deleted": int, "relationships_deleted": int,
-                "orphaned_entities_deleted": int,
+                "orphaned_entities_deleted": int, "edges_pruned": int,
                 "deleted": {...same counts...},
                 "message": str,
             }

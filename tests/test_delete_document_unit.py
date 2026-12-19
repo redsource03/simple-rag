@@ -85,6 +85,7 @@ class TestDeleteDocumentDeleted:
             "chunksDeleted": 2,
             "relationshipsDeleted": 5,
             "orphansDeleted": 1,
+            "edgesPruned": 4,
         }
         driver = _mock_driver(record=record)
 
@@ -96,6 +97,7 @@ class TestDeleteDocumentDeleted:
         assert result["chunks_deleted"] == 2
         assert result["relationships_deleted"] == 5
         assert result["orphaned_entities_deleted"] == 1
+        assert result["edges_pruned"] == 4
 
     def test_summarize_cascade_maps_return_row(self) -> None:
         """The RETURN row's aliases map to the response's count fields."""
@@ -103,13 +105,21 @@ class TestDeleteDocumentDeleted:
             "chunksDeleted": 3,
             "relationshipsDeleted": 7,
             "orphansDeleted": 2,
+            "edgesPruned": 1,
         }
 
         assert _summarize_cascade(record) == {
             "chunks_deleted": 3,
             "relationships_deleted": 7,
             "orphaned_entities_deleted": 2,
+            "edges_pruned": 1,
         }
+
+    def test_summarize_cascade_defaults_missing_edges_pruned(self) -> None:
+        """A row without the pruning count (pre-provenance shape) reports 0."""
+        record = {"chunksDeleted": 1, "relationshipsDeleted": 1, "orphansDeleted": 0}
+
+        assert _summarize_cascade(record)["edges_pruned"] == 0
 
     def test_cascade_query_targets_document_id_property(self) -> None:
         """The cascade resolves the Document by its ``document_id`` property —
