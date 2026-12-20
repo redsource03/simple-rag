@@ -21,6 +21,8 @@
 #   --model=NAME              Model passed to `claude --model` (alias such as
 #                             sonnet, or a full id such as claude-sonnet-5-5).
 #                             Default: sonnet
+#   --max_subagents=N         Maximum subagents the orchestrator may run at once;
+#                             passed through in the prompt. Default: 3
 #
 # Environment overrides:
 #   PERMISSION_MODE   claude --permission-mode value (default: auto)
@@ -41,12 +43,13 @@ Usage: claude_orchestrate.sh [flags]
   --base_branch=NAME           Base branch (default: main).
   --integration_branch=NAME    Integration branch (default: feature/issue-<n>).
   --model=NAME                 Model for `claude --model` (default: sonnet).
+  --max_subagents=N            Max subagents the orchestrator may run (default: 3).
   -h, --help                   Show this help.
 
 Env: PERMISSION_MODE (auto), POLL (10), MAX_RUN (5400)
 
 Examples:
-  ./scripts/claude_orchestrate.sh --interval=1m --base_branch=main --integration_branch=feature/issue-42
+  ./scripts/claude_orchestrate.sh --interval=1m --base_branch=main --integration_branch=feature/issue-42 --max_subagents=2
   ./scripts/claude_orchestrate.sh --model=claude-sonnet-5-5
   ./scripts/claude_orchestrate.sh
 USAGE
@@ -83,6 +86,7 @@ INTERVAL="5m"
 BASE_BRANCH="main"
 INTEGRATION_BRANCH="feature/issue-<n>"
 MODEL="sonnet"
+MAX_SUBAGENTS="4"
 PERMISSION_MODE="${PERMISSION_MODE:-auto}"
 POLL="${POLL:-10}"
 MAX_RUN="${MAX_RUN:-5400}"
@@ -93,6 +97,7 @@ for arg in "$@"; do
         --base_branch=*)        BASE_BRANCH="${arg#--base_branch=}" ;;
         --integration_branch=*) INTEGRATION_BRANCH="${arg#--integration_branch=}" ;;
         --model=*)              MODEL="${arg#--model=}" ;;
+        --max_subagents=*)      MAX_SUBAGENTS="${arg#--max_subagents=}" ;;
         -h|--help)              usage; exit 0 ;;
         *)                      echo "Unknown argument: $arg" >&2; usage >&2; exit 1 ;;
     esac
@@ -110,6 +115,12 @@ if [ -z "$MODEL" ]; then
     echo "--model must not be empty" >&2
     exit 1
 fi
+case "$MAX_SUBAGENTS" in
+    ''|*[!0-9]*|0)
+        echo "Invalid --max_subagents: '$MAX_SUBAGENTS' (use a positive integer)" >&2
+        exit 1
+        ;;
+esac
 
 command -v claude >/dev/null || { echo "claude CLI is required" >&2; exit 1; }
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
@@ -118,9 +129,9 @@ INTERVAL_SECONDS=$(interval_to_seconds "$INTERVAL") || exit 1
 
 cd "$(dirname "$0")/.."
 
-PROMPT="Use the issue-orchestrator agent: @issue-orchestrator $BRANCH_ARGS --integration_branch=$INTEGRATION_BRANCH"
+PROMPT="Use the full-orchestrator agent: @full-orchestrator $BRANCH_ARGS --integration_branch=$INTEGRATION_BRANCH --max_subagents=$MAX_SUBAGENTS, use local-llm mcp tool `opencode_run` to spin up sub_agents"
 
-echo "Claude orchestrate loop: interval=${INTERVAL} (${INTERVAL_SECONDS}s), ${BRANCH_ARGS}, integration_branch=${INTEGRATION_BRANCH}, model=${MODEL}, permission_mode=${PERMISSION_MODE}"
+echo "Claude orchestrate loop: interval=${INTERVAL} (${INTERVAL_SECONDS}s), ${BRANCH_ARGS}, integration_branch=${INTEGRATION_BRANCH}, max_subagents=${MAX_SUBAGENTS}, model=${MODEL}, permission_mode=${PERMISSION_MODE}"
 
 # caffeinate keeps the Mac awake while the loop runs (macOS only)
 if command -v caffeinate >/dev/null; then

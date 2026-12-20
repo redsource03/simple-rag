@@ -17,6 +17,8 @@
 #                             form (e.g. anthropic/claude-sonnet-5-5,
 #                             local/qwen-coder#low).
 #                             Default: local/qwen-coder#low
+#   --max_subagents=N         Maximum subagents the orchestrator may run at once;
+#                             passed through in the prompt. Default: 3
 #
 # Streaming note (verified against opencode v2.4.5): `opencode run` does NOT
 # token-stream. In both the default and json formats, the full assistant
@@ -38,10 +40,11 @@ Usage: orchestrator-loop.sh [flags]
   --model=SELECTOR             Model selector for `opencode run --model`,
                                provider/model or provider/model#variant
                                (default: local/qwen-coder#low).
+  --max_subagents=N            Max subagents the orchestrator may run (default: 3).
   -h, --help                   Show this help.
 
 Examples:
-  ./scripts/orchestrator-loop.sh --interval=1m --base_branch=main --integration_branch=feature/issue-42
+  ./scripts/orchestrator-loop.sh --interval=1m --base_branch=main --integration_branch=feature/issue-42 --max_subagents=2
   ./scripts/orchestrator-loop.sh --model=anthropic/claude-sonnet-5-5
   ./scripts/orchestrator-loop.sh
 USAGE
@@ -78,6 +81,7 @@ INTERVAL="5m"
 BASE_BRANCH="main"
 INTEGRATION_BRANCH="feature/issue-<n>"
 MODEL="local/qwen-coder#low"
+MAX_SUBAGENTS="3"
 
 BRANCH_ARGS="--base_branch=${BASE_BRANCH}"
 
@@ -87,6 +91,7 @@ for arg in "$@"; do
         --base_branch=*)        BASE_BRANCH="${arg#--base_branch=}" ;;
         --integration_branch=*) INTEGRATION_BRANCH="${arg#--integration_branch=}" ;;
         --model=*)              MODEL="${arg#--model=}" ;;
+        --max_subagents=*)      MAX_SUBAGENTS="${arg#--max_subagents=}" ;;
         -h|--help)              usage; exit 0 ;;
         *)                      echo "Unknown argument: $arg" >&2; usage >&2; exit 1 ;;
     esac
@@ -103,16 +108,22 @@ if [ -z "$MODEL" ]; then
     echo "--model must not be empty" >&2
     exit 1
 fi
+case "$MAX_SUBAGENTS" in
+    ''|*[!0-9]*|0)
+        echo "Invalid --max_subagents: '$MAX_SUBAGENTS' (use a positive integer)" >&2
+        exit 1
+        ;;
+esac
 
 INTERVAL_SECONDS=$(interval_to_seconds "$INTERVAL")
 
 cd "$(dirname "$0")/.."
 
-echo "Orchestrator loop: interval=${INTERVAL} (${INTERVAL_SECONDS}s), ${BRANCH_ARGS}, integration_branch=${INTEGRATION_BRANCH}, model=${MODEL}"
+echo "Orchestrator loop: interval=${INTERVAL} (${INTERVAL_SECONDS}s), ${BRANCH_ARGS}, integration_branch=${INTEGRATION_BRANCH}, max_subagents=${MAX_SUBAGENTS}, model=${MODEL}"
 
 while true; do
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] === Running issue-orchestrator (base=$BASE_BRANCH, branch=$INTEGRATION_BRANCH, model=$MODEL) ==="
-    opencode run --model "${MODEL}" "@full-orchestrator $BRANCH_ARGS --integration_branch=$INTEGRATION_BRANCH"
+    opencode run --model "${MODEL}" "@full-orchestrator $BRANCH_ARGS --integration_branch=$INTEGRATION_BRANCH --max_subagents=$MAX_SUBAGENTS"
     echo ""
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] === Done. Sleeping ${INTERVAL_SECONDS}s ==="
     sleep "$INTERVAL_SECONDS"
